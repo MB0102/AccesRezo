@@ -17,7 +17,7 @@
       <form id="project-form">
         <div class="field">
           <label for="adresse">Adresse du site</label>
-          <input type="text" id="adresse" placeholder="Ex: 10 rue de la République, 69002 Lyon" required>
+          <input type="text" id="adresse" placeholder="Ex: 10 rue de la République, 69002 Lyon" required autocomplete="off">
         </div>
         <div class="field-row">
           <div class="field">
@@ -37,14 +37,31 @@
             </select>
           </div>
         </div>
+        <div class="examples">
+          <span class="examples-label">Exemples:</span>
+          <button type="button" class="btn-example" data-inj="36" data-sout="36" data-type="mixte">Maison 36 kVA</button>
+          <button type="button" class="btn-example" data-inj="0" data-sout="200" data-type="consommation">Commerce 200 kVA</button>
+          <button type="button" class="btn-example" data-inj="3000" data-sout="0" data-type="production">Centrale solaire 3 MW</button>
+          <button type="button" class="btn-example" data-inj="0" data-sout="20000" data-type="consommation">Data center 20 MW</button>
+          <button type="button" class="btn-example" data-inj="60000" data-sout="0" data-type="production">Projet 60 MW (HTB)</button>
+        </div>
         <button type="submit" class="btn-primary">Analyser le raccordement</button>
         <p class="hint">Le rayon de recherche s'adapte automatiquement au niveau de tension requis (BT: 1 km, HTA: 10 km, HTB: 30 km).</p>
       </form>
+      <div id="history" class="history hidden">
+        <h3>Analyses précédentes</h3>
+        <ul id="history-list"></ul>
+      </div>
     </section>
+
     <section id="result-panel" class="panel hidden">
-      <h2>Résultat de l'analyse</h2>
+      <div class="result-header">
+        <h2>Résultat de l'analyse</h2>
+        <button type="button" id="btn-print" class="btn-secondary">🖨️ Imprimer / PDF</button>
+      </div>
       <div id="result-content"></div>
     </section>
+
     <section id="map-panel" class="panel hidden">
       <h2>Carte du réseau à proximité</h2>
       <div id="map"></div>
@@ -57,9 +74,11 @@
       </div>
     </section>
   </main>
+
   <footer>
     <p>Données: BAN/Géoplateforme IGN, Agence ORE, Open Data Enedis (postes HTA/BT, lignes HTA, file d'attente), CapaRéseau RTE/Enedis, OpenStreetMap. Diagnostic indicatif, non engageant.</p>
   </footer>
+
   <script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js" integrity="sha256-20nQCchB9co0qIjJZRGuk2/Z9VM+kNiyxNV1lvTlZBo=" crossorigin=""></script>
   <script src="app.js"></script>
 </body>
