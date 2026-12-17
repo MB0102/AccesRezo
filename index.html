@@ -1,0 +1,66 @@
+<!DOCTYPE html>
+<html lang="fr">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>AccesRezo - Point de connexion disponible à proximité ?</title>
+  <link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css" integrity="sha256-p4NxAoJBhIIN+hmNHrzRCf9tD/miZyoHS5obTRR9BMY=" crossorigin="">
+  <link rel="stylesheet" href="style.css">
+</head>
+<body>
+  <header>
+    <h1>⚡ AccesRezo</h1>
+    <p class="subtitle">Y a-t-il un point de connexion au réseau électrique à proximité de mon adresse, avec de la place disponible ?</p>
+  </header>
+  <main>
+    <section class="panel">
+      <form id="project-form">
+        <div class="field">
+          <label for="adresse">Adresse du site</label>
+          <input type="text" id="adresse" placeholder="Ex: 10 rue de la République, 69002 Lyon" required>
+        </div>
+        <div class="field-row">
+          <div class="field">
+            <label for="puissance-injection">Puissance injection (kVA)</label>
+            <input type="number" id="puissance-injection" min="0" step="1" placeholder="0">
+          </div>
+          <div class="field">
+            <label for="puissance-soutirage">Puissance soutirage (kVA)</label>
+            <input type="number" id="puissance-soutirage" min="0" step="1" placeholder="0">
+          </div>
+          <div class="field">
+            <label for="type-projet">Type de projet</label>
+            <select id="type-projet">
+              <option value="mixte">Mixte (injection + soutirage)</option>
+              <option value="production">Production (injection seule)</option>
+              <option value="consommation">Consommation (soutirage seul)</option>
+            </select>
+          </div>
+        </div>
+        <button type="submit" class="btn-primary">Analyser le raccordement</button>
+        <p class="hint">Le rayon de recherche s'adapte automatiquement au niveau de tension requis (BT: 1 km, HTA: 10 km, HTB: 30 km).</p>
+      </form>
+    </section>
+    <section id="result-panel" class="panel hidden">
+      <h2>Résultat de l'analyse</h2>
+      <div id="result-content"></div>
+    </section>
+    <section id="map-panel" class="panel hidden">
+      <h2>Carte du réseau à proximité</h2>
+      <div id="map"></div>
+      <div class="legend">
+        <span><i class="dot dot-site"></i> Votre site</span>
+        <span><i class="dot dot-poste"></i> Poste HTA/BT</span>
+        <span><i class="dot dot-source"></i> Poste source HTB/HTA</span>
+        <span><i class="line-hta"></i> Ligne HTA</span>
+        <span><i class="cercle"></i> Rayon de recherche</span>
+      </div>
+    </section>
+  </main>
+  <footer>
+    <p>Données: BAN/Géoplateforme IGN, Agence ORE, Open Data Enedis (postes HTA/BT, lignes HTA, file d'attente), CapaRéseau RTE/Enedis, OpenStreetMap. Diagnostic indicatif, non engageant.</p>
+  </footer>
+  <script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js" integrity="sha256-20nQCchB9co0qIjJZRGuk2/Z9VM+kNiyxNV1lvTlZBo=" crossorigin=""></script>
+  <script src="app.js"></script>
+</body>
+</html>
