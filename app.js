@@ -1,0 +1,487 @@
+// ============================================================
+// AccesRezo - Diagnostic de raccordement au réseau électrique FR
+// Sources: BAN (Géoplateforme IGN), Agence ORE, Open Data Enedis,
+// CapaRéseau (RTE/Enedis), OpenStreetMap (fallback)
+// ============================================================
+
+const API = {
+  geocode: (a) => 'https://data.geopf.fr/geocodage/search?q=' + encodeURIComponent(a) + '&limit=1',
+  agenceORE: (ds, params) => 'https://opendata.agenceore.fr/api/explore/v2.1/catalog/datasets/' + ds + '/records?' + params,
+  enedis: (ds, params) => 'https://opendata.enedis.fr/api/explore/v2.1/catalog/datasets/' + ds + '/records?' + params,
+  overpass: 'https://overpass-api.de/api/interpreter',
+  capareseau: 'https://www.capareseau.fr/'
+};
+
+const DS = {
+  grd: 'distributeurs-denergie-par-commune',
+  postesSource: 'postes-source',
+  postesHTABT: 'poste-electrique',
+  lignesHTAaerien: 'reseau-hta',
+  lignesHTAsout: 'reseau-souterrain-hta',
+  fileAttente: 'repartition-de-la-file-dattente-producteur-par-departement'
+};
+
+const SEUILS = { BT_SIMPLE: 36, BT_MAX: 250, HTA_MAX: 40000, REGLE_100D: 100 };
+
+function rayonPourNiveau(niveau) {
+  if (niveau === 'BT') return 1000;
+  if (niveau === 'HTA') return 10000;
+  return 30000;
+}
+
+// WGS84 -> Lambert-93 (EPSG:2154)
+const L93 = { n: 0.7256077650532665, C: 11754255.426096, xs: 700000, ys: 12655612.049876, lambda0: 3 * Math.PI / 180, e: 0.08181919106 };
+function wgs84toLambert93(lon, lat) {
+  const lambda = lon * Math.PI / 180;
+  const phi = lat * Math.PI / 180;
+  const sinPhi = Math.sin(phi);
+  const isoLat = Math.log(Math.tan(Math.PI / 4 + phi / 2) * Math.pow((1 - L93.e * sinPhi) / (1 + L93.e * sinPhi), L93.e / 2));
+  const R = L93.C * Math.exp(-L93.n * isoLat);
+  const gamma = L93.n * (lambda - L93.lambda0);
+  return { x: L93.xs + R * Math.sin(gamma), y: L93.ys - R * Math.cos(gamma) };
+}
+
+function haversine(lat1, lon1, lat2, lon2) {
+  const R = 6371e3, d = Math.PI / 180;
+  const a = Math.sin((lat2 - lat1) * d / 2) ** 2 + Math.cos(lat1 * d) * Math.cos(lat2 * d) * Math.sin((lon2 - lon1) * d / 2) ** 2;
+  return R * 2 * Math.atan2(Math.sqrt(a), Math.sqrt(1 - a));
+}
+function distPointSegment(p, a, b) {
+  const latM = (p[1] + a[1] + b[1]) / 3 * Math.PI / 180;
+  const kx = 111320 * Math.cos(latM), ky = 110540;
+  const px = p[0] * kx, py = p[1] * ky, ax = a[0] * kx, ay = a[1] * ky, bx = b[0] * kx, by = b[1] * ky;
+  const dx = bx - ax, dy = by - ay;
+  const t = Math.max(0, Math.min(1, ((px - ax) * dx + (py - ay) * dy) / (dx * dx + dy * dy || 1)));
+  return Math.hypot(px - (ax + t * dx), py - (ay + t * dy));
+}
+function distPointLigne(p, coords) {
+  let min = Infinity;
+  for (let i = 0; i < coords.length - 1; i++) min = Math.min(min, distPointSegment(p, coords[i], coords[i + 1]));
+  return min;
+}
+
+async function fetchJSON(url) {
+  const res = await fetch(url);
+  if (!res.ok) throw new Error('HTTP ' + res.status + ' sur ' + url.substring(0, 120));
+  return res.json();
+}
+async function fetchAll(baseFn, params, maxRecords = 2000) {
+  const out = [];
+  let offset = 0;
+  while (offset < maxRecords) {
+    const sep = params ? '&' : '';
+    const data = await fetchJSON(baseFn(params + sep + 'limit=100&offset=' + offset));
+    const results = data.results || data.records || [];
+    out.push(...results);
+    const total = data.total_count;
+    if (!total || out.length >= total || results.length < 100) break;
+    offset += 100;
+  }
+  return out;
+}
+function parseGeom(g) {
+  if (!g) return null;
+  if (typeof g === 'string') { try { return JSON.parse(g); } catch (e) { return null; } }
+  return g;
+}
+
+async function geocoder(adresse) {
+  const data = await fetchJSON(API.geocode(adresse));
+  if (!data.features || data.features.length === 0) throw new Error('Adresse non trouvée. Vérifiez la saisie.');
+  const f = data.features[0], p = f.properties;
+  return {
+    lon: f.geometry.coordinates[0], lat: f.geometry.coordinates[1],
+    label: p.label, city: p.city, postcode: p.postcode, citycode: p.citycode,
+    context: p.context, score: p.score
+  };
+}
+
+async function detecterGestionnaire(codeInsee) {
+  try {
+    const where = encodeURIComponent("code_insee_commune_2='" + codeInsee + "'");
+    const data = await fetchJSON(API.agenceORE(DS.grd, 'where=' + where + '&limit=1'));
+    const recs = data.results || data.records || [];
+    if (recs.length > 0) {
+      const f = recs[0];
+      let nom = 'Enedis';
+      if (Array.isArray(f.grd_elec) && f.grd_elec.length) nom = f.grd_elec[0];
+      else if (typeof f.grd_elec === 'string' && f.grd_elec) nom = f.grd_elec;
+      else if (f.denomination_gestionnaire) nom = f.denomination_gestionnaire;
+      return { gestionnaire: nom, estEnedis: /enedis/i.test(nom), code: Array.isArray(f.code_grd_elec_1) ? f.code_grd_elec_1[0] : (f.code_grd_elec_1 || null) };
+    }
+  } catch (e) { console.warn('Agence ORE GRD indisponible', e); }
+  return { gestionnaire: 'Enedis (par défaut)', estEnedis: true, code: null };
+}
+
+function determinerNiveau(puissanceKVA, distPosteSourceKm) {
+  const p = puissanceKVA;
+  if (p <= SEUILS.BT_SIMPLE) return { niveau: 'BT', domaine: 'Basse Tension (230/400V)', gestionnaire: 'Enedis/GRD', segment: 'C5', couleur: '#22c55e', description: 'Branchement individuel BT simple (≤36 kVA). Raccordement direct sur le réseau BT existant via un poste HTA/BT.' };
+  if (p <= SEUILS.BT_MAX) return { niveau: 'BT', domaine: 'Basse Tension triphasé (230/400V)', gestionnaire: 'Enedis/GRD', segment: 'C4', couleur: '#84cc16', description: 'Branchement BT de puissance (36-250 kVA). Poste HTA/BT dédié ou capacité disponible nécessaire.' };
+  if (p <= SEUILS.HTA_MAX) {
+    let capa = SEUILS.HTA_MAX / 1000;
+    if (distPosteSourceKm && distPosteSourceKm > 0) capa = Math.min(capa, SEUILS.REGLE_100D / distPosteSourceKm);
+    const ok = (p / 1000) <= capa;
+    return ok
+      ? { niveau: 'HTA', domaine: 'Haute Tension A (20 kV)', gestionnaire: 'Enedis/GRD', segment: 'HTA', couleur: '#eab308', capaTheoMW: capa, description: 'Raccordement en HTA sur le départ du poste source. Règle 100/d: capacité théorique ' + capa.toFixed(1) + ' MW à cette distance du poste source.' }
+      : { niveau: 'HTB', domaine: 'Haute Tension B (63-400 kV)', gestionnaire: 'RTE', segment: 'HTB', couleur: '#ef4444', capaTheoMW: capa, description: 'Puissance (' + (p/1000).toFixed(1) + ' MW) supérieure à la capacité théorique HTA (règle 100/d: ' + capa.toFixed(1) + ' MW). Raccordement HTB RTE nécessaire.' };
+  }
+  return { niveau: 'HTB', domaine: 'Haute Tension B (63-400 kV)', gestionnaire: 'RTE', segment: 'HTB', couleur: '#ef4444', description: 'Très forte puissance (>40 MW). Raccordement direct au réseau de transport RTE.' };
+}
+
+async function chercherPostesHTABT(lat, lon, rayonM) {
+  const { x, y } = wgs84toLambert93(lon, lat);
+  const where = encodeURIComponent('x>' + (x - rayonM) + ' AND x<' + (x + rayonM) + ' AND y>' + (y - rayonM) + ' AND y<' + (y + rayonM));
+  try {
+    const recs = await fetchAll((p) => API.enedis(DS.postesHTABT, p), 'where=' + where, 1000);
+    const postes = recs.map(r => {
+      const g = parseGeom(r.geometry);
+      if (!g || !g.coordinates) return null;
+      const [lon2, lat2] = g.coordinates;
+      return { commune: r.nom_commune, codeCommune: r.code_commune, lat: lat2, lon: lon2, distance: Math.round(haversine(lat, lon, lat2, lon2)) };
+    }).filter(Boolean);
+    postes.sort((a, b) => a.distance - b.distance);
+    return postes;
+  } catch (e) {
+    console.warn('postes HTA/BT Enedis indisponibles', e);
+    return [];
+  }
+}
+
+async function chercherPostesSource(codeDept) {
+  try {
+    const where = encodeURIComponent("code_departement='" + codeDept + "'");
+    const recs = await fetchAll((p) => API.agenceORE(DS.postesSource, p), 'where=' + where, 500);
+    return recs.map(r => {
+      const gp = r.geo_point_2d;
+      let lat, lon;
+      if (gp && typeof gp === 'object') { lat = gp.lat; lon = gp.lon; }
+      else if (typeof gp === 'string') { const [a, b] = gp.split(',').map(Number); lat = a; lon = b; }
+      else { const g = parseGeom(r.geo_shape); if (g && g.coordinates) { lon = g.coordinates[0]; lat = g.coordinates[1]; } }
+      if (lat == null) return null;
+      return { nom: r.nom_ps || 'Poste source', grd: r.nom_grd || '?', commune: r.commune, departement: r.departement, lat, lon, dateMaj: r.date_maj };
+    }).filter(Boolean);
+  } catch (e) {
+    console.warn('postes source Agence ORE indisponibles', e);
+    return [];
+  }
+}
+
+async function chercherLignesHTA(codeCommune, lat, lon, rayonM) {
+  const lignes = [];
+  for (const ds of [DS.lignesHTAaerien, DS.lignesHTAsout]) {
+    try {
+      const where = encodeURIComponent("code_commune='" + codeCommune + "'");
+      const recs = await fetchAll((p) => API.enedis(ds, p), 'where=' + where, 2000);
+      for (const r of recs) {
+        const g = parseGeom(r.geometry);
+        if (!g || g.type !== 'LineString' || !g.coordinates) continue;
+        const d = distPointLigne([lon, lat], g.coordinates);
+        if (d <= rayonM) lignes.push({ coords: g.coordinates, distance: Math.round(d), type: ds === DS.lignesHTAaerien ? 'aérienne' : 'souterraine', commune: r.nom_commune });
+      }
+    } catch (e) { console.warn('lignes HTA ' + ds + ' indisponibles', e); }
+  }
+  lignes.sort((a, b) => a.distance - b.distance);
+  return lignes;
+}
+
+async function chercherFileAttente(codeDept) {
+  try {
+    const where = encodeURIComponent("code_departement='" + codeDept + "'");
+    const recs = await fetchAll((p) => API.enedis(DS.fileAttente, p), 'where=' + where, 500);
+    if (!recs.length) return null;
+    const dernierTrim = recs.map(r => r.fin_de_trimestre).filter(Boolean).sort().pop();
+    const duTrimestre = recs.filter(r => r.fin_de_trimestre === dernierTrim);
+    let totalMW = 0, totalNbr = 0;
+    const parTranche = {};
+    for (const r of duTrimestre) {
+      const mw = r.fa_en_cours_puiss || 0, n = r.fa_en_cours_nbr || 0;
+      totalMW += mw; totalNbr += n;
+      const t = r.tranche || '?';
+      if (!parTranche[t]) parTranche[t] = { mw: 0, n: 0 };
+      parTranche[t].mw += mw; parTranche[t].n += n;
+    }
+    return { trimestre: dernierTrim, totalMW: Math.round(totalMW * 10) / 10, totalNbr, parTranche };
+  } catch (e) {
+    console.warn('file d’attente indisponible', e);
+    return null;
+  }
+}
+
+async function chercherReseauOSM(lat, lon, rayonM) {
+  const q = '[out:json][timeout:25];(' +
+    'node[power=substation](around:' + rayonM + ',' + lat + ',' + lon + ');' +
+    'way[power=substation](around:' + rayonM + ',' + lat + ',' + lon + ');' +
+    'node[power=transformer](around:' + rayonM + ',' + lat + ',' + lon + ');' +
+    'way[power=line](around:' + rayonM + ',' + lat + ',' + lon + ');' +
+    'way[power=cable](around:' + rayonM + ',' + lat + ',' + lon + ');' +
+    ');out center tags;';
+  try {
+    const res = await fetch(API.overpass, { method: 'POST', body: 'data=' + encodeURIComponent(q), headers: { 'Content-Type': 'application/x-www-form-urlencoded' } });
+    const data = await res.json();
+    return (data.elements || []).map(el => {
+      const la = el.lat || (el.center && el.center.lat), lo = el.lon || (el.center && el.center.lon);
+      if (la == null) return null;
+      const tags = el.tags || {};
+      return { nom: tags.name || tags['substation'] || (tags.power === 'line' ? 'Ligne ' + (tags.voltage || 'BT') : 'Poste'), type: tags.power, voltage: tags.voltage || '', operateur: tags.operator || '', lat: la, lon: lo, distance: Math.round(haversine(lat, lon, la, lo)) };
+    }).filter(Boolean).sort((a, b) => a.distance - b.distance);
+  } catch (e) {
+    console.warn('Overpass indisponible', e);
+    return [];
+  }
+}
+
+function evaluerVerdict(niveau, puissanceKVA, postesBT, postesSource, lignesHTA, fileAttente, rayonM) {
+  const pMW = puissanceKVA / 1000;
+  const posteBT = postesBT[0] || null;
+  const ps = postesSource[0] || null;
+  const distPSkm = ps ? ps.distance / 1000 : null;
+  const capa100d = distPSkm && distPSkm > 0 ? Math.min(40, SEUILS.REGLE_100D / distPSkm) : null;
+  let dispo, confiance, detail, couleur;
+  if (niveau.niveau === 'BT') {
+    if (posteBT && posteBT.distance <= 1000) {
+      dispo = true; confiance = 'moyenne'; couleur = '#22c55e';
+      detail = 'Poste HTA/BT à ' + posteBT.distance + ' m (' + posteBT.commune + '). ' +
+        (niveau.segment === 'C5' ? 'Branchement ≤36 kVA: raccordement BT probablement direct (segment C5).' : '36-250 kVA: raccordement C4 envisageable, capacité du transformateur à confirmer par le GRD.');
+    } else {
+      dispo = false; confiance = 'faible'; couleur = '#f97316';
+      detail = posteBT
+        ? 'Poste HTA/BT le plus proche à ' + posteBT.distance + ' m (>1 km). Extension de réseau BT nécessaire, coût et délai à étudier.'
+        : 'Aucun poste HTA/BT trouvé dans un rayon de 2 km (données Enedis).';
+    }
+  } else if (niveau.niveau === 'HTA') {
+    const ligne = lignesHTA[0] || null;
+    if (ps && capa100d != null && pMW <= capa100d) {
+      dispo = true; confiance = 'moyenne'; couleur = '#eab308';
+      detail = 'Poste source « ' + ps.nom + ' » (' + ps.grd + ') à ' + ps.distance + ' m. Règle 100/d: capacité théorique ' + capa100d.toFixed(1) + ' MW ≥ projet (' + pMW.toFixed(2) + ' MW). ' +
+        (ligne ? 'Ligne HTA à ' + ligne.distance + ' m. ' : '') + 'Capacité réelle à confirmer sur CapaRéseau.';
+    } else if (ps) {
+      dispo = false; confiance = 'moyenne'; couleur = '#ef4444';
+      detail = 'Poste source « ' + ps.nom + ' » à ' + ps.distance + ' m: règle 100/d donne ' + (capa100d != null ? capa100d.toFixed(1) : '?') + ' MW < projet (' + pMW.toFixed(2) + ' MW). Raccordement HTB (RTE) probablement nécessaire.';
+    } else {
+      dispo = null; confiance = 'faible'; couleur = '#f97316';
+      detail = 'Aucun poste source trouvé dans le département (données Agence ORE). Vérifier manuellement sur CapaRéseau.';
+    }
+  } else {
+    dispo = null; confiance = 'faible'; couleur = '#ef4444';
+    detail = 'Projet HTB (>40 MW ou hors règle 100/d): étude exploratoire à mener directement avec RTE. Poste source le plus proche: ' + (ps ? '« ' + ps.nom + ' » à ' + ps.distance + ' m' : 'non identifié') + '.';
+  }
+  return { dispo, confiance, detail, couleur, posteBT, posteSource: ps, capa100d, distPSkm };
+}
+
+let map = null;
+function initMap(lat, lon) {
+  if (map) map.remove();
+  map = L.map('map').setView([lat, lon], 14);
+  L.tileLayer('https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png', { attribution: '© OpenStreetMap contributors' }).addTo(map);
+  L.marker([lat, lon]).addTo(map).bindPopup('Votre site').openPopup();
+  return map;
+}
+
+function fmtDist(m) { return m >= 1000 ? (m / 1000).toFixed(1) + ' km' : m + ' m'; }
+
+function afficherResultat(ctx) {
+  const { geo, gestionnaire, puissanceTotale, niveau, rayonM, postesBT, postesSource, lignesHTA, fileAttente, verdict, osmFallback } = ctx;
+  const panel = document.getElementById('result-panel');
+  panel.classList.remove('hidden');
+  const ps = verdict.posteSource;
+  const dept = (geo.context || '').split(',')[0];
+  let html = '';
+
+  html += '<div class="result-card" style="border-left-color:#3b82f6"><h3>📍 Site analysé</h3>' +
+    '<p><strong>' + geo.label + '</strong></p>' +
+    '<p class="small">Commune ' + geo.city + ' (' + geo.citycode + ') · Département ' + dept + ' · Score géocodage ' + Math.round(geo.score * 100) + '%</p></div>';
+
+  html += '<div class="result-card" style="border-left-color:' + (gestionnaire.estEnedis ? '#3b82f6' : '#8b5cf6') + '"><h3>🏢 Gestionnaire de réseau de distribution</h3>' +
+    '<p><strong>' + gestionnaire.gestionnaire + '</strong>' + (gestionnaire.estEnedis ? ' (zone Enedis)' : ' (ELD: données détaillées Enedis non applicables, fallback OpenStreetMap)') + '</p></div>';
+
+  html += '<div class="result-card" style="border-left-color:' + niveau.couleur + '"><h3>⚡ Niveau de raccordement requis</h3>' +
+    '<p><span class="niveau-badge" style="background:' + niveau.couleur + '">' + niveau.niveau + ' · ' + niveau.domaine + '</span></p>' +
+    '<p><strong>Gestionnaire compétent:</strong> ' + niveau.gestionnaire + ' · <strong>Segment:</strong> ' + niveau.segment + '</p>' +
+    '<p>' + niveau.description + '</p>' +
+    '<p class="small">Puissance analysée: <strong>' + puissanceTotale + ' kVA</strong> · Rayon de recherche: <strong>' + fmtDist(rayonM) + '</strong></p></div>';
+
+  html += '<div class="result-card" style="border-left-color:#f97316"><h3>🔌 Points de connexion au réseau à proximité</h3>';
+  if (osmFallback) html += '<p class="small">Zone non Enedis: recherche via OpenStreetMap.</p>';
+  if (postesBT.length > 0) {
+    html += '<p><strong>Postes HTA/BT</strong> à moins de 2 km:</p>' +
+      '<table class="postes-table"><tr><th>Commune</th><th>Distance</th></tr>' +
+      postesBT.slice(0, 5).map(p => '<tr><td>' + p.commune + '</td><td>' + fmtDist(p.distance) + '</td></tr>').join('') + '</table>';
+  } else {
+    html += '<p class="small">Aucun poste HTA/BT trouvé à moins de 2 km.</p>';
+  }
+  if (lignesHTA.length > 0) {
+    html += '<p style="margin-top:8px"><strong>Lignes HTA</strong> à moins de ' + fmtDist(rayonM) + ':</p>' +
+      '<table class="postes-table"><tr><th>Type</th><th>Commune</th><th>Distance</th></tr>' +
+      lignesHTA.slice(0, 5).map(l => '<tr><td>' + l.type + '</td><td>' + l.commune + '</td><td>' + fmtDist(l.distance) + '</td></tr>').join('') + '</table>';
+  }
+  if (postesSource.length > 0) {
+    html += '<p style="margin-top:8px"><strong>Postes source HTB/HTA</strong> les plus proches (Agence ORE):</p>' +
+      '<table class="postes-table"><tr><th>Nom</th><th>GRD</th><th>Commune</th><th>Distance</th></tr>' +
+      postesSource.slice(0, 3).map(p => '<tr><td>' + p.nom + '</td><td>' + p.grd + '</td><td>' + p.commune + '</td><td>' + fmtDist(p.distance) + '</td></tr>').join('') + '</table>';
+  }
+  html += '</div>';
+
+  html += '<div class="result-card" style="border-left-color:#8b5cf6"><h3>📊 Capacité d’accueil (CapaRéseau RTE/GRD)</h3>';
+  if (ps) {
+    html += '<p>Poste source concerné: <strong>« ' + ps.nom + ' »</strong> (' + ps.grd + ', ' + ps.commune + ') à <strong>' + fmtDist(ps.distance) + '</strong>' + (ps.dateMaj ? ' · données au ' + ps.dateMaj : '') + '</p>';
+    if (verdict.capa100d != null) {
+      html += '<div class="kpi-row">' +
+        '<div class="kpi"><div class="val">' + verdict.capa100d.toFixed(1) + ' MW</div><div class="lbl">Capacité théorique HTA (règle 100/d à ' + verdict.distPSkm.toFixed(1) + ' km)</div></div>' +
+        '<div class="kpi"><div class="val">' + (puissanceTotale / 1000).toFixed(2) + ' MW</div><div class="lbl">Puissance de votre projet</div></div>' +
+        '</div>';
+    }
+  }
+  if (fileAttente) {
+    html += '<p>File d’attente de raccordement en production, département ' + dept + ' (trimestre ' + fileAttente.trimestre + '): <strong>' + fileAttente.totalMW + ' MW</strong> en cours pour <strong>' + fileAttente.totalNbr + ' projets</strong>.</p>';
+    const tranches = Object.entries(fileAttente.parTranche).sort();
+    if (tranches.length) html += '<p class="small">Détail par tranche: ' + tranches.map(([t, v]) => t + ' kVA: ' + Math.round(v.mw * 10) / 10 + ' MW (' + v.n + ' proj.)').join(' · ') + '</p>';
+  }
+  html += '<p style="margin-top:8px">👉 Capacité d’accueil officielle poste par poste: <a class="link-capareseau" href="' + API.capareseau + '" target="_blank" rel="noopener">capareseau.fr</a> (chercher « ' + (ps ? ps.nom : 'le poste source') + ' »).</p>' +
+    '<p class="small">CapaRéseau publie les capacités réservées S3REnR et restantes par poste source; aucune API ouverte n’expose ces chiffres en métropole, d’où ce lien vers le portail officiel.</p></div>';
+
+  const icone = verdict.dispo === true ? '✅' : verdict.dispo === false ? '⚠️' : 'ℹ️';
+  const titre = verdict.dispo === true ? 'Point de connexion potentiellement disponible' : verdict.dispo === false ? 'Contrainte identifiée' : 'Hors périmètre automatique';
+  html += '<div class="result-card" style="border-left-color:' + verdict.couleur + '"><h3>' + icone + ' Disponibilité estimée</h3>' +
+    '<p><strong>' + titre + '</strong></p><p>' + verdict.detail + '</p>' +
+    '<p class="small">Confiance: ' + verdict.confiance + ' · Sources: Open Data Enedis, Agence ORE, CapaRéseau (règle 100/d), arrêté du 9 juin 2020</p></div>';
+
+  html += '<div class="disclaimer"><p>⚠️ Diagnostic indicatif basé sur des données ouvertes. Il ne remplace pas une demande officielle de raccordement: <a href="https://connect-racco.enedis.fr" target="_blank" rel="noopener">connect-racco.enedis.fr</a> (Enedis/GRD) ou <a href="https://www.services-rte.com" target="_blank" rel="noopener">services-rte.com</a> (RTE pour HTB).</p></div>';
+
+  document.getElementById('result-content').innerHTML = html;
+  panel.scrollIntoView({ behavior: 'smooth' });
+}
+
+// ---------- Historique (localStorage) ----------
+const HIST_KEY = 'accesrezo_historique';
+function chargerHistorique() {
+  const ul = document.getElementById('history-list');
+  const box = document.getElementById('history');
+  let hist = [];
+  try { hist = JSON.parse(localStorage.getItem(HIST_KEY) || '[]'); } catch (e) { hist = []; }
+  if (!hist.length) { box.classList.add('hidden'); return; }
+  box.classList.remove('hidden');
+  ul.innerHTML = '';
+  hist.slice(0, 8).forEach((h, i) => {
+    const li = document.createElement('li');
+    li.innerHTML = '<a href="#" data-i="' + i + '">' + h.date + ' · ' + h.adresse + ' · ' + h.puissance + ' kVA → ' + h.niveau + '</a>';
+    li.querySelector('a').addEventListener('click', (e) => {
+      e.preventDefault();
+      document.getElementById('adresse').value = h.adresse;
+      document.getElementById('puissance-injection').value = h.inj;
+      document.getElementById('puissance-soutirage').value = h.sout;
+      document.getElementById('type-projet').value = h.type;
+      document.getElementById('project-form').dispatchEvent(new Event('submit'));
+    });
+    ul.appendChild(li);
+  });
+}
+function sauvegarderHistorique(h) {
+  let hist = [];
+  try { hist = JSON.parse(localStorage.getItem(HIST_KEY) || '[]'); } catch (e) {}
+  hist.unshift(h);
+  hist = hist.slice(0, 20);
+  try { localStorage.setItem(HIST_KEY, JSON.stringify(hist)); } catch (e) {}
+  chargerHistorique();
+}
+
+// ---------- Orchestration ----------
+document.addEventListener('DOMContentLoaded', () => {
+  const form = document.getElementById('project-form');
+
+  document.querySelectorAll('.btn-example').forEach(b => {
+    b.addEventListener('click', () => {
+      document.getElementById('puissance-injection').value = b.dataset.inj;
+      document.getElementById('puissance-soutirage').value = b.dataset.sout;
+      document.getElementById('type-projet').value = b.dataset.type;
+    });
+  });
+  document.getElementById('btn-print').addEventListener('click', () => window.print());
+  chargerHistorique();
+
+  form.addEventListener('submit', async (e) => {
+    e.preventDefault();
+    const adresse = document.getElementById('adresse').value.trim();
+    const pInj = parseFloat(document.getElementById('puissance-injection').value) || 0;
+    const pSout = parseFloat(document.getElementById('puissance-soutirage').value) || 0;
+    if (!adresse) { alert('Veuillez saisir une adresse'); return; }
+    if (pInj === 0 && pSout === 0) { alert('Saisissez au moins une puissance (injection ou soutirage)'); return; }
+
+    const btn = form.querySelector('.btn-primary');
+    btn.disabled = true; btn.textContent = 'Analyse en cours...';
+    const rc = document.getElementById('result-content');
+    document.getElementById('result-panel').classList.remove('hidden');
+    rc.innerHTML = '<p class="loading">Géocodage de l’adresse...</p>';
+
+    try {
+      const geo = await geocoder(adresse);
+      rc.innerHTML = '<p class="loading">Détection du gestionnaire de réseau...</p>';
+      const dept = (geo.context || '').split(',')[0].trim();
+
+      const gestionnaire = await detecterGestionnaire(geo.citycode);
+
+      const typeProjet = document.getElementById('type-projet').value;
+      const puissanceTotale = typeProjet === 'consommation' ? pSout : typeProjet === 'production' ? pInj : Math.max(pInj, pSout);
+
+      rc.innerHTML = '<p class="loading">Recherche des postes source du département ' + dept + '...</p>';
+      const postesSourceBruts = await chercherPostesSource(dept);
+      for (const p of postesSourceBruts) p.distance = Math.round(haversine(geo.lat, geo.lon, p.lat, p.lon));
+      postesSourceBruts.sort((a, b) => a.distance - b.distance);
+      const distPSkm = postesSourceBruts[0] ? postesSourceBruts[0].distance / 1000 : null;
+
+      const niveau = determinerNiveau(puissanceTotale, distPSkm);
+      const rayonM = rayonPourNiveau(niveau.niveau);
+
+      rc.innerHTML = '<p class="loading">Recherche des points de connexion à ' + fmtDist(rayonM) + '...</p>';
+      let postesBT = [], lignesHTA = [], fileAttente = null, osmFallback = false;
+      if (gestionnaire.estEnedis) {
+        [postesBT, lignesHTA, fileAttente] = await Promise.all([
+          chercherPostesHTABT(geo.lat, geo.lon, 2000),
+          chercherLignesHTA(geo.citycode, geo.lat, geo.lon, rayonM),
+          chercherFileAttente(dept)
+        ]);
+      } else {
+        osmFallback = true;
+        const osm = await chercherReseauOSM(geo.lat, geo.lon, rayonM);
+        postesBT = osm.filter(o => o.type === 'substation' || o.type === 'transformer').map(o => ({ commune: o.nom, lat: o.lat, lon: o.lon, distance: o.distance }));
+        lignesHTA = osm.filter(o => o.type === 'line' || o.type === 'cable').map(o => ({ coords: [[o.lon, o.lat]], distance: o.distance, type: o.voltage || 'BT', commune: '' }));
+        fileAttente = await chercherFileAttente(dept);
+      }
+
+      const verdict = evaluerVerdict(niveau, puissanceTotale, postesBT, postesSourceBruts, lignesHTA, fileAttente, rayonM);
+
+      afficherResultat({ geo, gestionnaire, puissanceTotale, niveau, rayonM, postesBT, postesSource: postesSourceBruts, lignesHTA, fileAttente, verdict, osmFallback });
+
+      sauvegarderHistorique({
+        date: new Date().toLocaleString('fr-FR', { day: '2-digit', month: '2-digit', hour: '2-digit', minute: '2-digit' }),
+        adresse: geo.label, inj: pInj, sout: pSout, type: typeProjet,
+        puissance: puissanceTotale, niveau: niveau.niveau + ' (' + niveau.segment + ')'
+      });
+
+      document.getElementById('map-panel').classList.remove('hidden');
+      initMap(geo.lat, geo.lon);
+      L.circle([geo.lat, geo.lon], { radius: rayonM, color: '#3b82f6', fillOpacity: 0.04, dashArray: '6,6' }).addTo(map);
+      postesBT.slice(0, 10).forEach(p => {
+        L.circleMarker([p.lat, p.lon], { radius: 7, color: 'white', weight: 2, fillColor: '#f97316', fillOpacity: 0.9 })
+          .addTo(map).bindPopup('<b>Poste HTA/BT</b><br>' + p.commune + '<br>Distance: ' + fmtDist(p.distance));
+      });
+      postesSourceBruts.slice(0, 3).forEach(p => {
+        L.circleMarker([p.lat, p.lon], { radius: 10, color: 'white', weight: 2, fillColor: '#ef4444', fillOpacity: 0.9 })
+          .addTo(map).bindPopup('<b>Poste source</b><br>' + p.nom + ' (' + p.grd + ')<br>' + p.commune + ' · ' + fmtDist(p.distance));
+      });
+      lignesHTA.slice(0, 3).forEach(l => {
+        L.polyline(l.coords.map(c => [c[1], c[0]]), { color: '#eab308', weight: 4, opacity: 0.8 })
+          .addTo(map).bindPopup('Ligne HTA ' + l.type + ' à ' + fmtDist(l.distance));
+      });
+      const bounds = L.latLngBounds([[geo.lat, geo.lon]]);
+      postesBT.slice(0, 10).forEach(p => bounds.extend([p.lat, p.lon]));
+      postesSourceBruts.slice(0, 3).forEach(p => bounds.extend([p.lat, p.lon]));
+      map.fitBounds(bounds.pad(0.3));
+
+    } catch (err) {
+      rc.innerHTML = '<p style="color:#ef4444">Erreur: ' + err.message + '</p>';
+      console.error(err);
+    } finally {
+      btn.disabled = false; btn.textContent = 'Analyser le raccordement';
+    }
+  });
+});
