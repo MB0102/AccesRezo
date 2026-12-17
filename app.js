@@ -13,7 +13,7 @@ const API = {
 };
 
 const DS = {
-  grd: 'referentiel-des-gestionnaires-de-reseaux-de-distribution-deelectricite-et-de-gaz',
+  grd: 'distributeurs-denergie-par-commune',
   postesSource: 'postes-source',
   postesHTABT: 'poste-electrique',
   lignesHTAaerien: 'reseau-hta',
@@ -98,13 +98,16 @@ async function geocoder(adresse) {
 
 async function detecterGestionnaire(codeInsee) {
   try {
-    const where = encodeURIComponent("code_commune_insee='" + codeInsee + "'");
+    const where = encodeURIComponent("code_insee_commune_2='" + codeInsee + "'");
     const data = await fetchJSON(API.agenceORE(DS.grd, 'where=' + where + '&limit=1'));
     const recs = data.results || data.records || [];
     if (recs.length > 0) {
       const f = recs[0];
-      const nom = f.denomination_gestionnaire || f.nom_gestionnaire || 'Enedis';
-      return { gestionnaire: nom, estEnedis: /enedis/i.test(nom), code: f.code_gestionnaire };
+      let nom = 'Enedis';
+      if (Array.isArray(f.grd_elec) && f.grd_elec.length) nom = f.grd_elec[0];
+      else if (typeof f.grd_elec === 'string' && f.grd_elec) nom = f.grd_elec;
+      else if (f.denomination_gestionnaire) nom = f.denomination_gestionnaire;
+      return { gestionnaire: nom, estEnedis: /enedis/i.test(nom), code: Array.isArray(f.code_grd_elec_1) ? f.code_grd_elec_1[0] : (f.code_grd_elec_1 || null) };
     }
   } catch (e) { console.warn('Agence ORE GRD indisponible', e); }
   return { gestionnaire: 'Enedis (par défaut)', estEnedis: true, code: null };
