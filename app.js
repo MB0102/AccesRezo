@@ -199,7 +199,7 @@ async function chercherFileAttente(codeDept) {
     }
     return { trimestre: dernierTrim, totalMW: Math.round(totalMW * 10) / 10, totalNbr, parTranche };
   } catch (e) {
-    console.warn("file d'attente indisponible", e);
+    console.warn('file d’attente indisponible', e);
     return null;
   }
 }
@@ -318,7 +318,7 @@ function afficherResultat(ctx) {
   }
   html += '</div>';
 
-  html += '<div class="result-card" style="border-left-color:#8b5cf6"><h3>📊 Capacité d'accueil (CapaRéseau RTE/GRD)</h3>';
+  html += '<div class="result-card" style="border-left-color:#8b5cf6"><h3>📊 Capacité d’accueil (CapaRéseau RTE/GRD)</h3>';
   if (ps) {
     html += '<p>Poste source concerné: <strong>« ' + ps.nom + ' »</strong> (' + ps.grd + ', ' + ps.commune + ') à <strong>' + fmtDist(ps.distance) + '</strong>' + (ps.dateMaj ? ' · données au ' + ps.dateMaj : '') + '</p>';
     if (verdict.capa100d != null) {
@@ -329,12 +329,12 @@ function afficherResultat(ctx) {
     }
   }
   if (fileAttente) {
-    html += '<p>File d'attente de raccordement en production, département ' + dept + ' (trimestre ' + fileAttente.trimestre + '): <strong>' + fileAttente.totalMW + ' MW</strong> en cours pour <strong>' + fileAttente.totalNbr + ' projets</strong>.</p>';
+    html += '<p>File d’attente de raccordement en production, département ' + dept + ' (trimestre ' + fileAttente.trimestre + '): <strong>' + fileAttente.totalMW + ' MW</strong> en cours pour <strong>' + fileAttente.totalNbr + ' projets</strong>.</p>';
     const tranches = Object.entries(fileAttente.parTranche).sort();
     if (tranches.length) html += '<p class="small">Détail par tranche: ' + tranches.map(([t, v]) => t + ' kVA: ' + Math.round(v.mw * 10) / 10 + ' MW (' + v.n + ' proj.)').join(' · ') + '</p>';
   }
-  html += '<p style="margin-top:8px">👉 Capacité d'accueil officielle poste par poste: <a class="link-capareseau" href="' + API.capareseau + '" target="_blank" rel="noopener">capareseau.fr</a> (chercher « ' + (ps ? ps.nom : 'le poste source') + ' »).</p>' +
-    '<p class="small">CapaRéseau publie les capacités réservées S3REnR et restantes par poste source; aucune API ouverte n'expose ces chiffres en métropole, d'où ce lien vers le portail officiel.</p></div>';
+  html += '<p style="margin-top:8px">👉 Capacité d’accueil officielle poste par poste: <a class="link-capareseau" href="' + API.capareseau + '" target="_blank" rel="noopener">capareseau.fr</a> (chercher « ' + (ps ? ps.nom : 'le poste source') + ' »).</p>' +
+    '<p class="small">CapaRéseau publie les capacités réservées S3REnR et restantes par poste source; aucune API ouverte n’expose ces chiffres en métropole, d’où ce lien vers le portail officiel.</p></div>';
 
   const icone = verdict.dispo === true ? '✅' : verdict.dispo === false ? '⚠️' : 'ℹ️';
   const titre = verdict.dispo === true ? 'Point de connexion potentiellement disponible' : verdict.dispo === false ? 'Contrainte identifiée' : 'Hors périmètre automatique';
@@ -407,7 +407,7 @@ document.addEventListener('DOMContentLoaded', () => {
     btn.disabled = true; btn.textContent = 'Analyse en cours...';
     const rc = document.getElementById('result-content');
     document.getElementById('result-panel').classList.remove('hidden');
-    rc.innerHTML = '<p class="loading">Géocodage de l'adresse...</p>';
+    rc.innerHTML = '<p class="loading">Géocodage de l’adresse...</p>';
 
     try {
       const geo = await geocoder(adresse);
