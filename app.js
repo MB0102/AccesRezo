@@ -348,8 +348,53 @@ function afficherResultat(ctx) {
   panel.scrollIntoView({ behavior: 'smooth' });
 }
 
+// ---------- Historique (localStorage) ----------
+const HIST_KEY = 'accesrezo_historique';
+function chargerHistorique() {
+  const ul = document.getElementById('history-list');
+  const box = document.getElementById('history');
+  let hist = [];
+  try { hist = JSON.parse(localStorage.getItem(HIST_KEY) || '[]'); } catch (e) { hist = []; }
+  if (!hist.length) { box.classList.add('hidden'); return; }
+  box.classList.remove('hidden');
+  ul.innerHTML = '';
+  hist.slice(0, 8).forEach((h, i) => {
+    const li = document.createElement('li');
+    li.innerHTML = '<a href="#" data-i="' + i + '">' + h.date + ' · ' + h.adresse + ' · ' + h.puissance + ' kVA → ' + h.niveau + '</a>';
+    li.querySelector('a').addEventListener('click', (e) => {
+      e.preventDefault();
+      document.getElementById('adresse').value = h.adresse;
+      document.getElementById('puissance-injection').value = h.inj;
+      document.getElementById('puissance-soutirage').value = h.sout;
+      document.getElementById('type-projet').value = h.type;
+      document.getElementById('project-form').dispatchEvent(new Event('submit'));
+    });
+    ul.appendChild(li);
+  });
+}
+function sauvegarderHistorique(h) {
+  let hist = [];
+  try { hist = JSON.parse(localStorage.getItem(HIST_KEY) || '[]'); } catch (e) {}
+  hist.unshift(h);
+  hist = hist.slice(0, 20);
+  try { localStorage.setItem(HIST_KEY, JSON.stringify(hist)); } catch (e) {}
+  chargerHistorique();
+}
+
+// ---------- Orchestration ----------
 document.addEventListener('DOMContentLoaded', () => {
   const form = document.getElementById('project-form');
+
+  document.querySelectorAll('.btn-example').forEach(b => {
+    b.addEventListener('click', () => {
+      document.getElementById('puissance-injection').value = b.dataset.inj;
+      document.getElementById('puissance-soutirage').value = b.dataset.sout;
+      document.getElementById('type-projet').value = b.dataset.type;
+    });
+  });
+  document.getElementById('btn-print').addEventListener('click', () => window.print());
+  chargerHistorique();
+
   form.addEventListener('submit', async (e) => {
     e.preventDefault();
     const adresse = document.getElementById('adresse').value.trim();
@@ -402,6 +447,12 @@ document.addEventListener('DOMContentLoaded', () => {
       const verdict = evaluerVerdict(niveau, puissanceTotale, postesBT, postesSourceBruts, lignesHTA, fileAttente, rayonM);
 
       afficherResultat({ geo, gestionnaire, puissanceTotale, niveau, rayonM, postesBT, postesSource: postesSourceBruts, lignesHTA, fileAttente, verdict, osmFallback });
+
+      sauvegarderHistorique({
+        date: new Date().toLocaleString('fr-FR', { day: '2-digit', month: '2-digit', hour: '2-digit', minute: '2-digit' }),
+        adresse: geo.label, inj: pInj, sout: pSout, type: typeProjet,
+        puissance: puissanceTotale, niveau: niveau.niveau + ' (' + niveau.segment + ')'
+      });
 
       document.getElementById('map-panel').classList.remove('hidden');
       initMap(geo.lat, geo.lon);
