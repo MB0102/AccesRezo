@@ -43,8 +43,16 @@
             <label for="type-projet">Type de projet</label>
             <select id="type-projet">
               <option value="mixte">Mixte (injection + soutirage)</option>
-              <option value="production">Production (injection seule)</option>
+              <option value="production">Production EnR (injection seule)</option>
+              <option value="enr-bess">Production EnR + stockage (BESS)</option>
               <option value="consommation">Consommation (soutirage seul)</option>
+            </select>
+          </div>
+          <div class="field">
+            <label for="mode-bess">Comportement du stockage (EnR+BESS)</label>
+            <select id="mode-bess">
+              <option value="injection">Injection possible (relève du S3REnR)</option>
+              <option value="soutirage">Injection nulle / limitée — recharge réseau (hors S3REnR)</option>
             </select>
           </div>
         </div>
@@ -52,7 +60,7 @@
           <span class="examples-label">Essayer avec&nbsp;:</span>
           <button type="button" class="btn-example" data-adresse="10 rue de la République, 69002 Lyon" data-inj="36" data-sout="36" data-type="mixte">Maison 36 kVA</button>
           <button type="button" class="btn-example" data-adresse="12 place Bellecour, 69002 Lyon" data-inj="0" data-sout="200" data-type="consommation">Commerce 200 kVA</button>
-          <button type="button" class="btn-example" data-adresse="Route de Genas, 69100 Villeurbanne" data-inj="3000" data-sout="0" data-type="production">Centrale solaire 3 MW</button>
+          <button type="button" class="btn-example" data-adresse="Route de Genas, 69100 Villeurbanne" data-inj="3000" data-sout="3000" data-type="enr-bess" data-bess="soutirage">Centrale solaire 3 MW + BESS (hors S3REnR)</button>
           <button type="button" class="btn-example" data-adresse="1 avenue Tony Garnier, 69007 Lyon" data-inj="0" data-sout="20000" data-type="consommation">Data center 20 MW</button>
           <button type="button" class="btn-example" data-adresse="Zone industrielle de Vénissieux, 69200 Vénissieux" data-inj="60000" data-sout="0" data-type="production">Projet 60 MW (HTB)</button>
         </div>
@@ -86,7 +94,8 @@
         <span><i class="dot dot-site"></i> Votre site</span>
         <span><i class="dot dot-poste"></i> Poste HTA/BT</span>
         <span><i class="dot dot-source"></i> Poste source HTB/HTA</span>
-        <span><i class="line-hta"></i> Ligne HTA</span>
+        <span><i class="dot dot-source-best"></i> Poste source ★ avec capacité</span>
+        <span><i class="line-hta"></i> Ligne HTA (cliquez pour éclairer)</span>
         <span><i class="cercle"></i> Rayon de recherche</span>
       </p>
     </section>
