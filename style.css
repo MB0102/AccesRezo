@@ -283,6 +283,17 @@ input:focus, select:focus {
 .kpi .val { font-size: 1.6rem; font-weight: bold; font-variant-numeric: tabular-nums; }
 .kpi .lbl { font-size: 0.82rem; font-style: italic; color: var(--ink-faint); }
 
+/* ligne "meilleur poste" dans le tableau + encadré résultat */
+.postes-table tr.row-best td { font-weight: bold; }
+.postes-table tr.row-best { background: var(--ok-bg); }
+.best-line {
+  margin-top: 10px;
+  border-top: 2px solid var(--ok);
+  padding-top: 8px;
+}
+.best-line.ko { border-top-color: var(--ko); }
+.best-line.ko { color: var(--ko); }
+
 /* ---------- Carte ---------- */
 #map {
   height: 440px;

@@ -9,8 +9,35 @@ const API = {
   agenceORE: (ds, params) => 'https://opendata.agenceore.fr/api/explore/v2.1/catalog/datasets/' + ds + '/records?' + params,
   enedis: (ds, params) => 'https://opendata.enedis.fr/api/explore/v2.1/catalog/datasets/' + ds + '/records?' + params,
   overpass: 'https://overpass-api.de/api/interpreter',
-  capareseau: 'https://www.capareseau.fr/'
+  capareseau: 'https://www.capareseau.fr/',
+  capareseauRegions: 'https://capareseau.fr/medias/24B998AA-7308-DBD0-9918-5F882F2F83BB',   // liste des régions (JSON)
+  capareseauPostes: (regionCode) => capareseauRegionPage(regionCode).then(k => 'https://capareseau.fr/medias/' + k) // JSON postes+capacités de la région
 };
+
+// Codes région INSEE (2 chiffres du code commune) -> code page Caparéseau
+const REGION_CAPARESEAU = {
+  '01':'28','02':'32','03':'84','04':'93','05':'76','06':'11','07':'84','08':'44','09':'76','10':'44',
+  '11':'11','12':'76','13':'93','14':'28','15':'84','16':'75','17':'75','18':'24','19':'75','21':'27',
+  '22':'53','23':'75','24':'24','25':'27','26':'84','27':'28','28':'24','29':'53','30':'76','31':'76',
+  '32':'76','33':'75','34':'76','35':'53','36':'24','37':'24','38':'84','39':'27','40':'75','41':'24',
+  '42':'84','43':'84','44':'52','45':'24','46':'76','47':'75','48':'76','49':'52','50':'28','51':'44',
+  '52':'44','53':'52','54':'44','55':'44','56':'53','57':'44','58':'27','59':'32','60':'32','61':'28',
+  '62':'32','63':'84','64':'75','65':'76','66':'76','67':'44','68':'44','69':'84','70':'27','71':'27',
+  '72':'52','73':'84','74':'84','75':'11','76':'28','77':'11','78':'11','79':'75','80':'32','81':'76',
+  '82':'76','83':'93','84':'84','85':'52','86':'75','87':'75','88':'44','89':'27','90':'27','91':'11',
+  '92':'11','93':'93','94':'11','95':'11','2A':'94','2B':'94'
+};
+
+let _capaRegionKeys = {};
+async function capareseauRegionPage(regionCode) {
+  if (_capaRegionKeys[regionCode]) return _capaRegionKeys[regionCode];
+  const res = await fetch('https://capareseau.fr/region/' + regionCode);
+  const html = await res.text();
+  const m = html.match(/window\.posts_key\s*=\s*'([^']+)'/);
+  if (!m || !m[1]) throw new Error('Caparéseau: clé de la région ' + regionCode + ' introuvable');
+  _capaRegionKeys[regionCode] = m[1];
+  return m[1];
+}
 
 const DS = {
   grd: 'distributeurs-denergie-par-commune',
@@ -166,6 +193,55 @@ async function chercherPostesSource(codeDept) {
   }
 }
 
+// ---------- CapaRéseau : postes source + capacités réelles (S3REnR) ----------
+// Le portail sert un JSON par région (clé lue dans la page /region/<code>) contenant
+// pour chaque poste source ses coordonnées (Lambert-93) et les champs INFO_* / GRD1_* :
+//   INFO_CR  = capacité réservée EnR au titre du S3REnR (MW)
+//   INFO_NA  = capacité S3REnR restant à affecter (MW)  -> dispo "réserve S3REnR"
+//   GRD1_CDR = capacité restante vue du GRD, hors travaux (MW) -> dispo "hors réserve"
+function capaNumber(v) {
+  if (v == null) return null;
+  const n = parseFloat(String(v).replace(',', '.'));
+  return Number.isFinite(n) ? n : null;
+}
+
+async function chercherCapacitesPostesSource(geo) {
+  const regionInsee = (geo.citycode || '').slice(0, 2);
+  const regionCapa = REGION_CAPARESEAU[regionInsee];
+  if (!regionCapa) throw new Error('Région non cartographiée par CapaRéseau (' + regionInsee + ')');
+  const key = await capareseauRegionPage(regionCapa);
+  const postes = await fetchJSON('https://capareseau.fr/medias/' + key);
+  const out = postes.map(p => {
+    if (typeof p.X_l93 !== 'number' || typeof p.Y_l93 !== 'number') return null;
+    const v = p.values || {};
+    return {
+      code: p.code, nom: p.name, commune: p.territory_name || '',
+      htbType: p.htb_type || 'HTA',
+      lat: p.Y, lon: p.X,                       // WGS84 déjà fournis
+      x93: p.X_l93, y93: p.Y_l93,
+      updated: p.updated || '',
+      grd: (p.grd1 && p.grd1.name) || '',
+      s3renr: { reservee: capaNumber(v.INFO_CR), resteAffecter: capaNumber(v.INFO_NA), fileAttente: capaNumber(v.INFO_FAS3R), enService: capaNumber(v.INFO_ESS3R) },
+      horsReserve: capaNumber(v.GRD1_CDR),      // capacité restante hors S3REnR (travaux GRD non inclus)
+      rteCdr: capaNumber(v.RTE_CDR),
+      tx: v.INFO_TX || ''
+    };
+  }).filter(Boolean);
+  for (const p of out) p.distance = Math.round(haversine(geo.lat, geo.lon, p.lat, p.lon));
+  out.sort((a, b) => a.distance - b.distance);
+  return out;
+}
+
+// Capacité réellement disponible selon la nature du site :
+//  - site producteur (EnR) en zone S3REnR  -> réserve S3REnR : INFO_NA (reste à affecter)
+//  - hors réserve (consommation / producteur hors S3REnR) -> GRD1_CDR
+function capaDispoPourProjet(poste, typeProjet) {
+  const estProducteur = typeProjet === 'production' || typeProjet === 'mixte';
+  const dansReserve = estProducteur && poste.s3renr.reservee != null && poste.s3renr.reservee > 0;
+  const capa = dansReserve ? poste.s3renr.resteAffecter : poste.horsReserve;
+  return { capa, dansReserve, motif: dansReserve ? 'réserve S3REnR (reste à affecter)' : 'hors réserve S3REnR (capacité restante GRD)' };
+}
+
 async function chercherLignesHTA(codeCommune, lat, lon, rayonM) {
   const lignes = [];
   for (const ds of [DS.lignesHTAaerien, DS.lignesHTAsout]) {
@@ -280,11 +356,12 @@ function initMap(lat, lon) {
 function fmtDist(m) { return m >= 1000 ? (m / 1000).toFixed(1) + ' km' : m + ' m'; }
 
 function afficherResultat(ctx) {
-  const { geo, gestionnaire, puissanceTotale, niveau, rayonM, postesBT, postesSource, lignesHTA, fileAttente, verdict, osmFallback } = ctx;
+  const { geo, gestionnaire, puissanceTotale, niveau, rayonM, postesBT, postesSource, postesCapa, plusProcheAvecCapa, typeProjet, lignesHTA, fileAttente, verdict, osmFallback } = ctx;
   const panel = document.getElementById('result-panel');
   panel.classList.remove('hidden');
   const ps = verdict.posteSource;
   const dept = (geo.context || '').split(',')[0];
+  const estHTA = niveau.niveau !== 'BT';
   let html = '';
 
   html += '<div class="result-card"><h3>Site analysé</h3>' +
@@ -300,29 +377,67 @@ function afficherResultat(ctx) {
     '<p>' + niveau.description + '</p>' +
     '<p class="small">Puissance analysée: <strong>' + puissanceTotale + ' kVA</strong> · Rayon de recherche: <strong>' + fmtDist(rayonM) + '</strong></p></div>';
 
-  html += '<div class="result-card"><h3>Points de connexion au réseau à proximité</h3>';
-  if (osmFallback) html += '<p class="small">Zone non Enedis: recherche via OpenStreetMap.</p>';
-  if (postesBT.length > 0) {
-    html += '<p><strong>Postes HTA/BT</strong> à moins de 2 km:</p>' +
-      '<table class="postes-table"><thead><tr><th>Commune</th><th>Distance</th></tr></thead>' +
-      postesBT.slice(0, 5).map(p => '<tr><td>' + p.commune + '</td><td>' + fmtDist(p.distance) + '</td></tr>').join('') + '</table>';
+  // ---- Points de connexion : sémantique selon le niveau ----
+  html += '<div class="result-card"><h3>' + (estHTA ? 'Postes source HTB/HTA à proximité' : 'Points de connexion au réseau à proximité') + '</h3>';
+  if (osmFallback && !estHTA) html += '<p class="small">Zone non Enedis: recherche via OpenStreetMap.</p>';
+
+  if (estHTA) {
+    if (postesCapa.length) {
+      const pMW = puissanceTotale / 1000;
+      const lignes = postesCapa.slice(0, 8).map(p => {
+        const d = capaDispoPourProjet(p, typeProjet);
+        const star = (plusProcheAvecCapa && plusProcheAvecCapa.poste.code === p.code) ? ' ★' : '';
+        const capaTxt = d.capa != null ? d.capa + ' MW' : '—';
+        const suff = d.capa != null && d.capa >= pMW ? ' (≥ projet)' : (d.capa != null ? ' (< projet)' : '');
+        return '<tr' + (star ? ' class="row-best"' : '') + '><td>' + p.nom + star + '</td><td>' + p.htbType + '</td><td>' + (p.grd || '—') + '</td><td>' + p.commune + '</td><td>' + fmtDist(p.distance) + '</td><td>' + capaTxt + suff + '</td><td class="small">' + d.motif + '</td></tr>';
+      }).join('');
+      html += '<p><strong>Postes source HTB/HTA</strong> triés par distance, avec capacité disponible selon la nature du site (' + (typeProjet === 'production' ? 'producteur' : typeProjet === 'consommation' ? 'consommation' : 'mixte') + ') — données CapaRéseau' + (postesCapa[0] && postesCapa[0].updated ? ' au ' + postesCapa[0].updated : '') + ':</p>' +
+        '<table class="postes-table"><thead><tr><th>Poste</th><th>Niv.</th><th>GRD</th><th>Commune</th><th>Distance</th><th>Capa. dispo</th><th>Source capa.</th></tr></thead>' + lignes + '</table>';
+      if (plusProcheAvecCapa) {
+        html += '<p class="best-line">★ Poste le plus proche avec de la capacité disponible: <strong>' + plusProcheAvecCapa.poste.nom + '</strong> à <strong>' + fmtDist(plusProcheAvecCapa.poste.distance) + '</strong> — <strong>' + plusProcheAvecCapa.capa + ' MW</strong> disponibles en ' + plusProcheAvecCapa.motif + ' (projet: ' + pMW.toFixed(2) + ' MW).</p>';
+      } else {
+        html += '<p class="best-line ko">Aucun poste source HTB/HTA dans un rayon raisonnable n’a de capacité disponible ≥ ' + pMW.toFixed(2) + ' MW (' + (typeProjet === 'production' || typeProjet === 'mixte' ? 'réserve S3REnR' : 'hors réserve') + '). Voir la file d’attente ci-dessous et contacter le GRD.</p>';
+      }
+    } else {
+      html += '<p class="small">CapaRéseau indisponible pour cette région: postes source issus d’Agence ORE (sans capacité).</p>';
+      if (postesSource.length) {
+        html += '<table class="postes-table"><thead><tr><th>Nom</th><th>GRD</th><th>Commune</th><th>Distance</th></tr></thead>' +
+          postesSource.slice(0, 5).map(p => '<tr><td>' + p.nom + '</td><td>' + p.grd + '</td><td>' + p.commune + '</td><td>' + fmtDist(p.distance) + '</td></tr>').join('') + '</table>';
+      }
+    }
+    if (lignesHTA.length > 0) {
+      html += '<p style="margin-top:8px"><strong>Lignes HTA</strong> à moins de ' + fmtDist(rayonM) + ':</p>' +
+        '<table class="postes-table"><thead><tr><th>Type</th><th>Commune</th><th>Distance</th></tr></thead>' +
+        lignesHTA.slice(0, 5).map(l => '<tr><td>' + l.type + '</td><td>' + l.commune + '</td><td>' + fmtDist(l.distance) + '</td></tr>').join('') + '</table>';
+    }
   } else {
-    html += '<p class="small">Aucun poste HTA/BT trouvé à moins de 2 km.</p>';
-  }
-  if (lignesHTA.length > 0) {
-    html += '<p style="margin-top:8px"><strong>Lignes HTA</strong> à moins de ' + fmtDist(rayonM) + ':</p>' +
-      '<table class="postes-table"><thead><tr><th>Type</th><th>Commune</th><th>Distance</th></tr></thead>' +
-      lignesHTA.slice(0, 5).map(l => '<tr><td>' + l.type + '</td><td>' + l.commune + '</td><td>' + fmtDist(l.distance) + '</td></tr>').join('') + '</table>';
-  }
-  if (postesSource.length > 0) {
-    html += '<p style="margin-top:8px"><strong>Postes source HTB/HTA</strong> les plus proches (Agence ORE):</p>' +
-      '<table class="postes-table"><thead><tr><th>Nom</th><th>GRD</th><th>Commune</th><th>Distance</th></tr></thead>' +
-      postesSource.slice(0, 3).map(p => '<tr><td>' + p.nom + '</td><td>' + p.grd + '</td><td>' + p.commune + '</td><td>' + fmtDist(p.distance) + '</td></tr>').join('') + '</table>';
+    if (postesBT.length > 0) {
+      html += '<p><strong>Postes HTA/BT</strong> à moins de 2 km:</p>' +
+        '<table class="postes-table"><thead><tr><th>Commune</th><th>Distance</th></tr></thead>' +
+        postesBT.slice(0, 5).map(p => '<tr><td>' + p.commune + '</td><td>' + fmtDist(p.distance) + '</td></tr>').join('') + '</table>';
+    } else {
+      html += '<p class="small">Aucun poste HTA/BT trouvé à moins de 2 km.</p>';
+    }
+    if (postesSource.length > 0) {
+      html += '<p style="margin-top:8px"><strong>Poste source HTB/HTA</strong> le plus proche (Agence ORE):</p>' +
+        '<table class="postes-table"><thead><tr><th>Nom</th><th>GRD</th><th>Commune</th><th>Distance</th></tr></thead>' +
+        postesSource.slice(0, 3).map(p => '<tr><td>' + p.nom + '</td><td>' + p.grd + '</td><td>' + p.commune + '</td><td>' + fmtDist(p.distance) + '</td></tr>').join('') + '</table>';
+    }
   }
   html += '</div>';
 
   html += '<div class="result-card"><h3>Capacité d’accueil (CapaRéseau RTE/GRD)</h3>';
-  if (ps) {
+  if (estHTA && postesCapa.length) {
+    const pMW = puissanceTotale / 1000;
+    const nbAvecCapa = postesCapa.filter(p => { const d = capaDispoPourProjet(p, typeProjet); return d.capa != null && d.capa >= pMW; }).length;
+    html += '<p class="small">Données CapaRéseau' + (postesCapa[0].updated ? ' au ' + postesCapa[0].updated : '') + ' — ' + postesCapa.length + ' postes source dans la région. Pour un site ' + (typeProjet === 'production' ? 'producteur' : typeProjet === 'consommation' ? 'en consommation' : 'mixte') + ', la capacité prise en compte est celle de la <strong>' + ((typeProjet === 'production' || typeProjet === 'mixte') ? 'réserve S3REnR (reste à affecter)' : 'capacité hors réserve S3REnR') + '</strong>.</p>';
+    html += '<div class="kpi-row">' +
+      '<div class="kpi"><div class="val">' + nbAvecCapa + '</div><div class="lbl">postes source avec capa ≥ ' + pMW.toFixed(2) + ' MW</div></div>' +
+      (plusProcheAvecCapa ? '<div class="kpi"><div class="val">' + fmtDist(plusProcheAvecCapa.poste.distance) + '</div><div class="lbl">plus proche avec capacité (' + plusProcheAvecCapa.poste.nom + ', ' + plusProcheAvecCapa.capa + ' MW)</div></div>' : '') +
+      (verdict.capa100d != null ? '<div class="kpi"><div class="val">' + verdict.capa100d.toFixed(1) + ' MW</div><div class="lbl">Capacité théorique HTA (règle 100/d)</div></div>' : '') +
+      '<div class="kpi"><div class="val">' + pMW.toFixed(2) + ' MW</div><div class="lbl">Puissance de votre projet</div></div>' +
+      '</div>';
+  } else if (ps) {
     html += '<p>Poste source concerné: <strong>« ' + ps.nom + ' »</strong> (' + ps.grd + ', ' + ps.commune + ') à <strong>' + fmtDist(ps.distance) + '</strong>' + (ps.dateMaj ? ' · données au ' + ps.dateMaj : '') + '</p>';
     if (verdict.capa100d != null) {
       html += '<div class="kpi-row">' +
@@ -336,8 +451,7 @@ function afficherResultat(ctx) {
     const tranches = Object.entries(fileAttente.parTranche).sort();
     if (tranches.length) html += '<p class="small">Détail par tranche: ' + tranches.map(([t, v]) => t + ' kVA: ' + Math.round(v.mw * 10) / 10 + ' MW (' + v.n + ' proj.)').join(' · ') + '</p>';
   }
-  html += '<p style="margin-top:8px">Capacité d’accueil officielle poste par poste: <a class="link-capareseau" href="' + API.capareseau + '" target="_blank" rel="noopener">capareseau.fr</a> (chercher « ' + (ps ? ps.nom : 'le poste source') + ' »).</p>' +
-    '<p class="small">CapaRéseau publie les capacités réservées S3REnR et restantes par poste source; aucune API ouverte n’expose ces chiffres en métropole, d’où ce lien vers le portail officiel.</p></div>';
+  html += '<p style="margin-top:8px">Portail officiel des capacités par poste source: <a class="link-capareseau" href="' + API.capareseau + '" target="_blank" rel="noopener">capareseau.fr</a>' + (ps ? ' (chercher « ' + ps.nom + ' »)' : '') + '.</p></div>';
 
   const titre = verdict.dispo === true ? 'Point de connexion potentiellement disponible' : verdict.dispo === false ? 'Contrainte identifiée' : 'Hors périmètre automatique';
   html += '<div class="result-card verdict-card" data-dispo="' + (verdict.dispo === true ? 'ok' : verdict.dispo === false ? 'ko' : 'info') + '"><h3>Disponibilité estimée — ' + titre + '</h3>' +
@@ -437,6 +551,18 @@ document.addEventListener('DOMContentLoaded', () => {
       const niveau = determinerNiveau(puissanceTotale, distPSkm);
       const rayonM = rayonPourNiveau(niveau.niveau);
 
+      // Postes source HTB/HTA avec capacités CapaRéseau (indispensable pour HTA/HTB)
+      let postesCapa = [];
+      if (niveau.niveau !== 'BT') {
+        rc.innerHTML = '<p class="loading">Capacités des postes source HTB/HTA (CapaRéseau, région ' + ((REGION_CAPARESEAU[(geo.citycode || '').slice(0, 2)]) || '?') + ')...</p>';
+        try {
+          postesCapa = await chercherCapacitesPostesSource(geo);
+        } catch (e) {
+          console.warn('CapaRéseau indisponible', e);
+          postesCapa = [];
+        }
+      }
+
       rc.innerHTML = '<p class="loading">Recherche des points de connexion à ' + fmtDist(rayonM) + '...</p>';
       let postesBT = [], lignesHTA = [], fileAttente = null, osmFallback = false;
       if (gestionnaire.estEnedis) {
@@ -455,7 +581,17 @@ document.addEventListener('DOMContentLoaded', () => {
 
       const verdict = evaluerVerdict(niveau, puissanceTotale, postesBT, postesSourceBruts, lignesHTA, fileAttente, rayonM);
 
-      afficherResultat({ geo, gestionnaire, puissanceTotale, niveau, rayonM, postesBT, postesSource: postesSourceBruts, lignesHTA, fileAttente, verdict, osmFallback });
+      // Pour HTA/HTB : calcul du plus proche poste source AVEC capacité disponible (CapaRéseau)
+      let plusProcheAvecCapa = null;
+      if (niveau.niveau !== 'BT' && postesCapa.length) {
+        const pMW = puissanceTotale / 1000;
+        for (const p of postesCapa) {
+          const d = capaDispoPourProjet(p, typeProjet);
+          if (d.capa != null && d.capa >= pMW) { plusProcheAvecCapa = { poste: p, ...d }; break; }
+        }
+      }
+
+      afficherResultat({ geo, gestionnaire, puissanceTotale, niveau, rayonM, postesBT, postesSource: postesSourceBruts, postesCapa, plusProcheAvecCapa, typeProjet, lignesHTA, fileAttente, verdict, osmFallback });
 
       sauvegarderHistorique({
         date: new Date().toLocaleString('fr-FR', { day: '2-digit', month: '2-digit', hour: '2-digit', minute: '2-digit' }),
@@ -470,9 +606,22 @@ document.addEventListener('DOMContentLoaded', () => {
         L.circleMarker([p.lat, p.lon], { radius: 7, color: 'white', weight: 2, fillColor: '#f97316', fillOpacity: 0.9 })
           .addTo(map).bindPopup('<b>Poste HTA/BT</b><br>' + p.commune + '<br>Distance: ' + fmtDist(p.distance));
       });
-      postesSourceBruts.slice(0, 3).forEach(p => {
-        L.circleMarker([p.lat, p.lon], { radius: 10, color: 'white', weight: 2, fillColor: '#ef4444', fillOpacity: 0.9 })
-          .addTo(map).bindPopup('<b>Poste source</b><br>' + p.nom + ' (' + p.grd + ')<br>' + p.commune + ' · ' + fmtDist(p.distance));
+      const nbSources = (niveau.niveau !== 'BT' && postesCapa.length) ? postesCapa.length : 3;
+      const sources = (niveau.niveau !== 'BT' && postesCapa.length) ? postesCapa : postesSourceBruts;
+      sources.slice(0, Math.min(8, nbSources)).forEach(p => {
+        const avecCapa = plusProcheAvecCapa && plusProcheAvecCapa.poste.code === p.code;
+        const d = (niveau.niveau !== 'BT' && postesCapa.length) ? capaDispoPourProjet(p, typeProjet) : null;
+        L.circleMarker([p.lat, p.lon], {
+          radius: avecCapa ? 13 : 10,
+          color: avecCapa ? '#1f6b3a' : 'white',
+          weight: avecCapa ? 3 : 2,
+          fillColor: avecCapa ? '#1f6b3a' : '#ef4444',
+          fillOpacity: 0.95
+        }).addTo(map).bindPopup(
+          '<b>Poste source ' + p.htbType + '</b> ' + (avecCapa ? '★ avec capacité disponible' : '') + '<br>' +
+          p.nom + ' (' + (p.grd || p.grd || '?') + ')<br>' + (p.commune || '') + ' · ' + fmtDist(p.distance) +
+          (d && d.capa != null ? '<br>Capacité dispo: <b>' + d.capa + ' MW</b> (' + d.motif + ')' : '')
+        );
       });
       lignesHTA.slice(0, 3).forEach(l => {
         L.polyline(l.coords.map(c => [c[1], c[0]]), { color: '#eab308', weight: 4, opacity: 0.8 })
@@ -480,7 +629,7 @@ document.addEventListener('DOMContentLoaded', () => {
       });
       const bounds = L.latLngBounds([[geo.lat, geo.lon]]);
       postesBT.slice(0, 10).forEach(p => bounds.extend([p.lat, p.lon]));
-      postesSourceBruts.slice(0, 3).forEach(p => bounds.extend([p.lat, p.lon]));
+      sources.slice(0, Math.min(8, nbSources)).forEach(p => bounds.extend([p.lat, p.lon]));
       map.fitBounds(bounds.pad(0.3));
 
     } catch (err) {
