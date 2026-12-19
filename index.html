@@ -39,17 +39,18 @@
         </div>
         <div class="examples">
           <span class="examples-label">Exemples:</span>
-          <button type="button" class="btn-example" data-inj="36" data-sout="36" data-type="mixte">Maison 36 kVA</button>
-          <button type="button" class="btn-example" data-inj="0" data-sout="200" data-type="consommation">Commerce 200 kVA</button>
-          <button type="button" class="btn-example" data-inj="3000" data-sout="0" data-type="production">Centrale solaire 3 MW</button>
-          <button type="button" class="btn-example" data-inj="0" data-sout="20000" data-type="consommation">Data center 20 MW</button>
-          <button type="button" class="btn-example" data-inj="60000" data-sout="0" data-type="production">Projet 60 MW (HTB)</button>
+          <button type="button" class="btn-example" data-adresse="10 rue de la République, 69002 Lyon" data-inj="36" data-sout="36" data-type="mixte">Maison 36 kVA</button>
+          <button type="button" class="btn-example" data-adresse="12 place Bellecour, 69002 Lyon" data-inj="0" data-sout="200" data-type="consommation">Commerce 200 kVA</button>
+          <button type="button" class="btn-example" data-adresse="Route de Genas, 69100 Villeurbanne" data-inj="3000" data-sout="0" data-type="production">Centrale solaire 3 MW</button>
+          <button type="button" class="btn-example" data-adresse="1 avenue Tony Garnier, 69007 Lyon" data-inj="0" data-sout="20000" data-type="consommation">Data center 20 MW</button>
+          <button type="button" class="btn-example" data-adresse="Zone industrielle de Vénissieux, 69200 Vénissieux" data-inj="60000" data-sout="0" data-type="production">Projet 60 MW (HTB)</button>
         </div>
-        <button type="submit" class="btn-primary">Analyser le raccordement</button>
+        <p id="form-error" class="form-error hidden" role="alert"></p>
+        <button type="submit" class="btn-primary"><span class="spinner" aria-hidden="true"></span><span class="btn-label">Analyser le raccordement</span></button>
         <p class="hint">Le rayon de recherche s'adapte automatiquement au niveau de tension requis (BT: 1 km, HTA: 10 km, HTB: 30 km).</p>
       </form>
       <div id="history" class="history hidden">
-        <h3>Analyses précédentes</h3>
+        <h2 class="history-title">Analyses précédentes</h2>
         <ul id="history-list"></ul>
       </div>
     </section>
@@ -59,7 +60,7 @@
         <h2>Résultat de l'analyse</h2>
         <button type="button" id="btn-print" class="btn-secondary">🖨️ Imprimer / PDF</button>
       </div>
-      <div id="result-content"></div>
+      <div id="result-content" aria-live="polite"></div>
     </section>
 
     <section id="map-panel" class="panel hidden">
