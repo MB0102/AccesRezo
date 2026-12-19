@@ -390,9 +390,11 @@ document.addEventListener('DOMContentLoaded', () => {
 
   document.querySelectorAll('.btn-example').forEach(b => {
     b.addEventListener('click', () => {
+      if (b.dataset.adresse) document.getElementById('adresse').value = b.dataset.adresse;
       document.getElementById('puissance-injection').value = b.dataset.inj;
       document.getElementById('puissance-soutirage').value = b.dataset.sout;
       document.getElementById('type-projet').value = b.dataset.type;
+      document.getElementById('adresse').focus();
     });
   });
   document.getElementById('btn-print').addEventListener('click', () => window.print());
@@ -400,14 +402,19 @@ document.addEventListener('DOMContentLoaded', () => {
 
   form.addEventListener('submit', async (e) => {
     e.preventDefault();
+    const errBox = document.getElementById('form-error');
+    const showError = (msg) => { errBox.textContent = msg; errBox.classList.remove('hidden'); };
+    const clearError = () => { errBox.textContent = ''; errBox.classList.add('hidden'); };
     const adresse = document.getElementById('adresse').value.trim();
     const pInj = parseFloat(document.getElementById('puissance-injection').value) || 0;
     const pSout = parseFloat(document.getElementById('puissance-soutirage').value) || 0;
-    if (!adresse) { alert('Veuillez saisir une adresse'); return; }
-    if (pInj === 0 && pSout === 0) { alert('Saisissez au moins une puissance (injection ou soutirage)'); return; }
+    if (!adresse) { showError('Veuillez saisir une adresse du site, ou choisissez un exemple.'); document.getElementById('adresse').focus(); return; }
+    if (pInj === 0 && pSout === 0) { showError('Saisissez au moins une puissance (injection ou soutirage), ou choisissez un exemple.'); return; }
+    clearError();
 
     const btn = form.querySelector('.btn-primary');
-    btn.disabled = true; btn.textContent = 'Analyse en cours...';
+    btn.disabled = true; btn.classList.add('loading');
+    form.querySelector('.btn-label').textContent = 'Analyse en cours…';
     const rc = document.getElementById('result-content');
     document.getElementById('result-panel').classList.remove('hidden');
     rc.innerHTML = '<p class="loading">Géocodage de l’adresse...</p>';
@@ -481,7 +488,8 @@ document.addEventListener('DOMContentLoaded', () => {
       rc.innerHTML = '<p style="color:#ef4444">Erreur: ' + err.message + '</p>';
       console.error(err);
     } finally {
-      btn.disabled = false; btn.textContent = 'Analyser le raccordement';
+      btn.disabled = false; btn.classList.remove('loading');
+      form.querySelector('.btn-label').textContent = 'Analyser le raccordement';
     }
   });
 });
