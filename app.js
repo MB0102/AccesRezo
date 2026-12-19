@@ -287,20 +287,20 @@ function afficherResultat(ctx) {
   const dept = (geo.context || '').split(',')[0];
   let html = '';
 
-  html += '<div class="result-card" style="border-left-color:#3b82f6"><h3>📍 Site analysé</h3>' +
+  html += '<div class="result-card"><h3>Site analysé</h3>' +
     '<p><strong>' + geo.label + '</strong></p>' +
     '<p class="small">Commune ' + geo.city + ' (' + geo.citycode + ') · Département ' + dept + ' · Score géocodage ' + Math.round(geo.score * 100) + '%</p></div>';
 
-  html += '<div class="result-card" style="border-left-color:' + (gestionnaire.estEnedis ? '#3b82f6' : '#8b5cf6') + '"><h3>🏢 Gestionnaire de réseau de distribution</h3>' +
+  html += '<div class="result-card"><h3>Gestionnaire de réseau de distribution</h3>' +
     '<p><strong>' + gestionnaire.gestionnaire + '</strong>' + (gestionnaire.estEnedis ? ' (zone Enedis)' : ' (ELD: données détaillées Enedis non applicables, fallback OpenStreetMap)') + '</p></div>';
 
-  html += '<div class="result-card" style="border-left-color:' + niveau.couleur + '"><h3>⚡ Niveau de raccordement requis</h3>' +
+  html += '<div class="result-card"><h3>Niveau de raccordement requis</h3>' +
     '<p><span class="niveau-badge" style="background:' + niveau.couleur + '">' + niveau.niveau + ' · ' + niveau.domaine + '</span></p>' +
     '<p><strong>Gestionnaire compétent:</strong> ' + niveau.gestionnaire + ' · <strong>Segment:</strong> ' + niveau.segment + '</p>' +
     '<p>' + niveau.description + '</p>' +
     '<p class="small">Puissance analysée: <strong>' + puissanceTotale + ' kVA</strong> · Rayon de recherche: <strong>' + fmtDist(rayonM) + '</strong></p></div>';
 
-  html += '<div class="result-card" style="border-left-color:#f97316"><h3>🔌 Points de connexion au réseau à proximité</h3>';
+  html += '<div class="result-card"><h3>Points de connexion au réseau à proximité</h3>';
   if (osmFallback) html += '<p class="small">Zone non Enedis: recherche via OpenStreetMap.</p>';
   if (postesBT.length > 0) {
     html += '<p><strong>Postes HTA/BT</strong> à moins de 2 km:</p>' +
@@ -321,7 +321,7 @@ function afficherResultat(ctx) {
   }
   html += '</div>';
 
-  html += '<div class="result-card" style="border-left-color:#8b5cf6"><h3>📊 Capacité d’accueil (CapaRéseau RTE/GRD)</h3>';
+  html += '<div class="result-card"><h3>Capacité d’accueil (CapaRéseau RTE/GRD)</h3>';
   if (ps) {
     html += '<p>Poste source concerné: <strong>« ' + ps.nom + ' »</strong> (' + ps.grd + ', ' + ps.commune + ') à <strong>' + fmtDist(ps.distance) + '</strong>' + (ps.dateMaj ? ' · données au ' + ps.dateMaj : '') + '</p>';
     if (verdict.capa100d != null) {
@@ -336,16 +336,15 @@ function afficherResultat(ctx) {
     const tranches = Object.entries(fileAttente.parTranche).sort();
     if (tranches.length) html += '<p class="small">Détail par tranche: ' + tranches.map(([t, v]) => t + ' kVA: ' + Math.round(v.mw * 10) / 10 + ' MW (' + v.n + ' proj.)').join(' · ') + '</p>';
   }
-  html += '<p style="margin-top:8px">👉 Capacité d’accueil officielle poste par poste: <a class="link-capareseau" href="' + API.capareseau + '" target="_blank" rel="noopener">capareseau.fr</a> (chercher « ' + (ps ? ps.nom : 'le poste source') + ' »).</p>' +
+  html += '<p style="margin-top:8px">Capacité d’accueil officielle poste par poste: <a class="link-capareseau" href="' + API.capareseau + '" target="_blank" rel="noopener">capareseau.fr</a> (chercher « ' + (ps ? ps.nom : 'le poste source') + ' »).</p>' +
     '<p class="small">CapaRéseau publie les capacités réservées S3REnR et restantes par poste source; aucune API ouverte n’expose ces chiffres en métropole, d’où ce lien vers le portail officiel.</p></div>';
 
-  const icone = verdict.dispo === true ? '✅' : verdict.dispo === false ? '⚠️' : 'ℹ️';
   const titre = verdict.dispo === true ? 'Point de connexion potentiellement disponible' : verdict.dispo === false ? 'Contrainte identifiée' : 'Hors périmètre automatique';
-  html += '<div class="result-card" style="border-left-color:' + verdict.couleur + '"><h3>' + icone + ' Disponibilité estimée</h3>' +
-    '<p><strong>' + titre + '</strong></p><p>' + verdict.detail + '</p>' +
+  html += '<div class="result-card verdict-card" data-dispo="' + (verdict.dispo === true ? 'ok' : verdict.dispo === false ? 'ko' : 'info') + '"><h3>Disponibilité estimée — ' + titre + '</h3>' +
+    '<p>' + verdict.detail + '</p>' +
     '<p class="small">Confiance: ' + verdict.confiance + ' · Sources: Open Data Enedis, Agence ORE, CapaRéseau (règle 100/d), arrêté du 9 juin 2020</p></div>';
 
-  html += '<div class="disclaimer"><p>⚠️ Diagnostic indicatif basé sur des données ouvertes. Il ne remplace pas une demande officielle de raccordement: <a href="https://connect-racco.enedis.fr" target="_blank" rel="noopener">connect-racco.enedis.fr</a> (Enedis/GRD) ou <a href="https://www.services-rte.com" target="_blank" rel="noopener">services-rte.com</a> (RTE pour HTB).</p></div>';
+  html += '<div class="disclaimer"><p>Diagnostic indicatif basé sur des données ouvertes. Il ne remplace pas une demande officielle de raccordement: <a href="https://connect-racco.enedis.fr" target="_blank" rel="noopener">connect-racco.enedis.fr</a> (Enedis/GRD) ou <a href="https://www.services-rte.com" target="_blank" rel="noopener">services-rte.com</a> (RTE pour HTB).</p></div>';
 
   document.getElementById('result-content').innerHTML = html;
   panel.scrollIntoView({ behavior: 'smooth' });
