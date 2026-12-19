@@ -49,6 +49,8 @@ var DS = {
   postesHTABT: 'poste-electrique',
   lignesHTAaerien: 'reseau-hta',
   lignesHTAsout: 'reseau-souterrain-hta',
+  lignesBTaerien: 'reseau-bt',
+  lignesBTsout: 'reseau-souterrain-bt',
   fileAttente: 'repartition-de-la-file-dattente-producteur-par-departement'
 };
 
@@ -125,6 +127,92 @@ async function geocoder(adresse) {
     label: p.label, city: p.city, postcode: p.postcode, citycode: p.citycode,
     context: p.context, score: p.score
   };
+}
+
+// Auto-complétion d'adresse via la BAN (Géoplateforme IGN), avec debounce.
+// Retourne [{label, citycode, lon, lat, ...}] ; max 8 suggestions.
+async function autocompleteAdresse(texte) {
+  if (!texte || texte.trim().length < 3) return [];
+  const data = await fetchJSON('https://data.geopf.fr/geocodage/search?q=' + encodeURIComponent(texte.trim()) + '&limit=8');
+  return (data.features || []).map(f => {
+    const p = f.properties;
+    return {
+      label: p.label, city: p.city, postcode: p.postcode, citycode: p.citycode,
+      lon: f.geometry.coordinates[0], lat: f.geometry.coordinates[1], score: p.score,
+      type: p.type, context: p.context
+    };
+  });
+}
+
+function installerAutocompletion() {
+  const input = document.getElementById('adresse');
+  if (!input) return;
+  let box = document.createElement('ul');
+  box.id = 'adresse-suggestions';
+  box.className = 'autocomplete-list';
+  box.setAttribute('role', 'listbox');
+  input.setAttribute('role', 'combobox');
+  input.setAttribute('aria-autocomplete', 'list');
+  input.setAttribute('aria-expanded', 'false');
+  input.setAttribute('aria-controls', 'adresse-suggestions');
+  input.parentNode.style.position = 'relative';
+  input.parentNode.appendChild(box);
+  let timer = null, items = [], actif = -1;
+
+  function fermer() {
+    box.classList.add('hidden');
+    box.innerHTML = '';
+    input.setAttribute('aria-expanded', 'false');
+    actif = -1;
+  }
+  function ouvrir(liste) {
+    items = liste;
+    box.innerHTML = '';
+    liste.forEach((s, i) => {
+      const li = document.createElement('li');
+      li.setAttribute('role', 'option');
+      li.id = 'sugg-' + i;
+      li.textContent = s.label;
+      li.addEventListener('mousedown', (e) => { e.preventDefault(); choisir(i); });
+      box.appendChild(li);
+    });
+    box.classList.remove('hidden');
+    input.setAttribute('aria-expanded', 'true');
+  }
+  function choisir(i) {
+    if (!items[i]) return;
+    input.value = items[i].label;
+    input.dataset.citycode = items[i].citycode;
+    input.dataset.lat = items[i].lat;
+    input.dataset.lon = items[i].lon;
+    fermer();
+    input.focus();
+  }
+  input.addEventListener('input', () => {
+    clearTimeout(timer);
+    actif = -1;
+    timer = setTimeout(async () => {
+      try {
+        const liste = await autocompleteAdresse(input.value);
+        if (liste.length) ouvrir(liste); else fermer();
+      } catch (e) { fermer(); }
+    }, 250);
+  });
+  input.addEventListener('keydown', (e) => {
+    if (box.classList.contains('hidden')) return;
+    if (e.key === 'ArrowDown') { e.preventDefault(); actif = Math.min(actif + 1, items.length - 1); surligner(); }
+    else if (e.key === 'ArrowUp') { e.preventDefault(); actif = Math.max(actif - 1, 0); surligner(); }
+    else if (e.key === 'Enter' && actif >= 0) { e.preventDefault(); choisir(actif); }
+    else if (e.key === 'Escape') { fermer(); }
+  });
+  function surligner() {
+    Array.from(box.children).forEach((li, i) => {
+      li.classList.toggle('actif', i === actif);
+      li.setAttribute('aria-selected', i === actif ? 'true' : 'false');
+    });
+    input.setAttribute('aria-activedescendant', actif >= 0 ? 'sugg-' + actif : '');
+  }
+  document.addEventListener('click', (e) => { if (!box.contains(e.target) && e.target !== input) fermer(); });
 }
 
 async function detecterGestionnaire(codeInsee) {
@@ -262,22 +350,42 @@ function capaDispoPourProjet(poste, typeProjet, modeBess) {
   return { capa, dansReserve, motif };
 }
 
-async function chercherLignesHTA(codeCommune, lat, lon, rayonM) {
+// Lignes d'un niveau de tension donné (HTA ou BT) dans la commune, filtrées à rayonM.
+// NB : reseau-bt / reseau-souterrain-bt n'ont pas de champ x/y interrogeable -> on pagine
+// par code_commune (limité à maxRecords) puis on filtre la distance côté client.
+async function chercherLignesNiveau(datasets, labels, codeCommune, lat, lon, rayonM, maxRecords) {
   const lignes = [];
-  for (const ds of [DS.lignesHTAaerien, DS.lignesHTAsout]) {
+  for (let i = 0; i < datasets.length; i++) {
+    const ds = datasets[i], label = labels[i];
     try {
       const where = encodeURIComponent("code_commune='" + codeCommune + "'");
-      const recs = await fetchAll((p) => API.enedis(ds, p), 'where=' + where, 2000);
+      const recs = await fetchAll((p) => API.enedis(ds, p), 'where=' + where, maxRecords);
       for (const r of recs) {
         const g = parseGeom(r.geometry);
         if (!g || g.type !== 'LineString' || !g.coordinates) continue;
         const d = distPointLigne([lon, lat], g.coordinates);
-        if (d <= rayonM) lignes.push({ coords: g.coordinates, distance: Math.round(d), type: ds === DS.lignesHTAaerien ? 'aérienne' : 'souterraine', commune: r.nom_commune });
+        if (d <= rayonM) lignes.push({ coords: g.coordinates, distance: Math.round(d), type: label, commune: r.nom_commune, niveau: label.startsWith('BT') ? 'BT' : 'HTA' });
       }
-    } catch (e) { console.warn('lignes HTA ' + ds + ' indisponibles', e); }
+    } catch (e) { console.warn('lignes ' + ds + ' indisponibles', e); }
   }
   lignes.sort((a, b) => a.distance - b.distance);
   return lignes;
+}
+
+async function chercherLignesHTA(codeCommune, lat, lon, rayonM) {
+  return chercherLignesNiveau(
+    [DS.lignesHTAaerien, DS.lignesHTAsout],
+    ['HTA aérienne', 'HTA souterraine'],
+    codeCommune, lat, lon, rayonM, 2000
+  );
+}
+
+async function chercherLignesBT(codeCommune, lat, lon, rayonM) {
+  return chercherLignesNiveau(
+    [DS.lignesBTaerien, DS.lignesBTsout],
+    ['BT aérienne', 'BT souterraine'],
+    codeCommune, lat, lon, rayonM, 1500
+  );
 }
 
 async function chercherFileAttente(codeDept) {
@@ -410,21 +518,21 @@ function afficherResultat(ctx) {
   const estHTA = niveau.niveau !== 'BT';
   let html = '';
 
-  html += '<div class="result-card"><h3>Site analysé</h3>' +
+  html += '<div class="result-card"><h4>Site analysé</h3>' +
     '<p><strong>' + geo.label + '</strong></p>' +
     '<p class="small">Commune ' + geo.city + ' (' + geo.citycode + ') · Département ' + dept + ' · Score géocodage ' + Math.round(geo.score * 100) + '%</p></div>';
 
-  html += '<div class="result-card"><h3>Gestionnaire de réseau de distribution</h3>' +
+  html += '<div class="result-card"><h4>Gestionnaire de réseau de distribution</h3>' +
     '<p><strong>' + gestionnaire.gestionnaire + '</strong>' + (gestionnaire.estEnedis ? ' (zone Enedis)' : ' (ELD: données détaillées Enedis non applicables, fallback OpenStreetMap)') + '</p></div>';
 
-  html += '<div class="result-card"><h3>Niveau de raccordement requis</h3>' +
+  html += '<div class="result-card"><h4>Niveau de raccordement requis</h3>' +
     '<p><span class="niveau-badge" style="background:' + niveau.couleur + '">' + niveau.niveau + ' · ' + niveau.domaine + '</span></p>' +
     '<p><strong>Gestionnaire compétent:</strong> ' + niveau.gestionnaire + ' · <strong>Segment:</strong> ' + niveau.segment + '</p>' +
     '<p>' + niveau.description + '</p>' +
     '<p class="small">Puissance analysée: <strong>' + puissanceTotale + ' kVA</strong> · Rayon de recherche: <strong>' + fmtDist(rayonM) + '</strong></p></div>';
 
   // ---- Points de connexion : sémantique selon le niveau ----
-  html += '<div class="result-card"><h3>' + (estHTA ? 'Postes source HTB/HTA à proximité' : 'Points de connexion au réseau à proximité') + '</h3>';
+  html += '<div class="result-card"><h4>' + (estHTA ? 'Postes source HTB/HTA à proximité' : 'Points de connexion au réseau à proximité') + '</h3>';
   if (osmFallback && !estHTA) html += '<p class="small">Zone non Enedis: recherche via OpenStreetMap.</p>';
 
   if (estHTA) {
@@ -452,7 +560,8 @@ function afficherResultat(ctx) {
       }
     }
     if (lignesHTA.length > 0) {
-      html += '<p style="margin-top:8px"><strong>Lignes HTA</strong> à moins de ' + fmtDist(rayonM) + ':</p>' +
+      const lblNiveau = estHTA ? 'Lignes HTA' : 'Lignes BT';
+      html += '<p style="margin-top:8px"><strong>' + lblNiveau + '</strong> à moins de ' + fmtDist(rayonM) + ' (cliquez sur un tracé sur la carte pour l’éclairer):</p>' +
         '<table class="postes-table"><thead><tr><th>Type</th><th>Commune</th><th>Distance</th></tr></thead>' +
         lignesHTA.slice(0, 5).map(l => '<tr><td>' + l.type + '</td><td>' + l.commune + '</td><td>' + fmtDist(l.distance) + '</td></tr>').join('') + '</table>';
     }
@@ -469,10 +578,15 @@ function afficherResultat(ctx) {
         '<table class="postes-table"><thead><tr><th>Nom</th><th>GRD</th><th>Commune</th><th>Distance</th></tr></thead>' +
         postesSource.slice(0, 3).map(p => '<tr><td>' + p.nom + '</td><td>' + p.grd + '</td><td>' + p.commune + '</td><td>' + fmtDist(p.distance) + '</td></tr>').join('') + '</table>';
     }
+    if (lignesHTA.length > 0) {
+      html += '<p style="margin-top:8px"><strong>Lignes BT</strong> à moins de ' + fmtDist(rayonM) + ' (cliquez sur un tracé sur la carte pour l’éclairer):</p>' +
+        '<table class="postes-table"><thead><tr><th>Type</th><th>Commune</th><th>Distance</th></tr></thead>' +
+        lignesHTA.slice(0, 5).map(l => '<tr><td>' + l.type + '</td><td>' + l.commune + '</td><td>' + fmtDist(l.distance) + '</td></tr>').join('') + '</table>';
+    }
   }
   html += '</div>';
 
-  html += '<div class="result-card"><h3>Capacité d’accueil (CapaRéseau RTE/GRD)</h3>';
+  html += '<div class="result-card"><h4>Capacité d’accueil (CapaRéseau RTE/GRD)</h3>';
   if (estHTA && postesCapa.length) {
     const pMW = puissanceTotale / 1000;
     const nbAvecCapa = postesCapa.filter(p => { const d = capaDispoPourProjet(p, typeProjet, modeBess); return d.capa != null && d.capa >= pMW; }).length;
@@ -503,7 +617,7 @@ function afficherResultat(ctx) {
   html += '<p style="margin-top:8px">Portail officiel des capacités par poste source: <a class="link-capareseau" href="' + API.capareseau + '" target="_blank" rel="noopener">capareseau.fr</a>' + (ps ? ' (chercher « ' + ps.nom + ' »)' : '') + '.</p></div>';
 
   const titre = verdict.dispo === true ? 'Point de connexion potentiellement disponible' : verdict.dispo === false ? 'Contrainte identifiée' : 'Hors périmètre automatique';
-  html += '<div class="result-card verdict-card" data-dispo="' + (verdict.dispo === true ? 'ok' : verdict.dispo === false ? 'ko' : 'info') + '"><h3>Disponibilité estimée — ' + titre + '</h3>' +
+  html += '<div class="result-card verdict-card" data-dispo="' + (verdict.dispo === true ? 'ok' : verdict.dispo === false ? 'ko' : 'info') + '"><h4>Disponibilité estimée — ' + titre + '</h3>' +
     '<p>' + verdict.detail + '</p>' +
     '<p class="small">Confiance: ' + verdict.confiance + ' · Sources: Open Data Enedis, Agence ORE, CapaRéseau (règle 100/d), arrêté du 9 juin 2020</p></div>';
 
@@ -571,6 +685,7 @@ document.addEventListener('DOMContentLoaded', () => {
   });
   document.getElementById('btn-print').addEventListener('click', () => window.print());
   chargerHistorique();
+  installerAutocompletion();
 
   form.addEventListener('submit', async (e) => {
     e.preventDefault();
@@ -628,20 +743,23 @@ document.addEventListener('DOMContentLoaded', () => {
       }
 
       rc.innerHTML = '<p class="loading">Recherche des points de connexion à ' + fmtDist(rayonM) + '...</p>';
-      let postesBT = [], lignesHTA = [], fileAttente = null, osmFallback = false;
+      // Lignes affichées selon le niveau : BT -> lignes BT, sinon lignes HTA
+      const chercherLignes = niveau.niveau === 'BT' ? chercherLignesBT : chercherLignesHTA;
+      let postesBT = [], lignesReseau = [], fileAttente = null, osmFallback = false;
       if (gestionnaire.estEnedis) {
-        [postesBT, lignesHTA, fileAttente] = await Promise.all([
+        [postesBT, lignesReseau, fileAttente] = await Promise.all([
           chercherPostesHTABT(geo.lat, geo.lon, 2000),
-          chercherLignesHTA(geo.citycode, geo.lat, geo.lon, rayonM),
+          chercherLignes(geo.citycode, geo.lat, geo.lon, rayonM),
           chercherFileAttente(dept)
         ]);
       } else {
         osmFallback = true;
         const osm = await chercherReseauOSM(geo.lat, geo.lon, rayonM);
         postesBT = osm.filter(o => o.type === 'substation' || o.type === 'transformer').map(o => ({ commune: o.nom, lat: o.lat, lon: o.lon, distance: o.distance }));
-        lignesHTA = osm.filter(o => o.type === 'line' || o.type === 'cable').map(o => ({ coords: [[o.lon, o.lat]], distance: o.distance, type: o.voltage || 'BT', commune: '' }));
+        lignesReseau = osm.filter(o => o.type === 'line' || o.type === 'cable').map(o => ({ coords: [[o.lon, o.lat]], distance: o.distance, type: (o.voltage && parseInt(o.voltage) > 1000) ? 'HTA' : 'BT', commune: '', niveau: (o.voltage && parseInt(o.voltage) > 1000) ? 'HTA' : 'BT' }));
         fileAttente = await chercherFileAttente(dept);
       }
+      const lignesHTA = lignesReseau;
 
       // Pour HTA/HTB : calcul du plus proche poste source AVEC capacité disponible (CapaRéseau)
       let plusProcheAvecCapa = null;
@@ -691,26 +809,28 @@ document.addEventListener('DOMContentLoaded', () => {
       // Lignes HTA/BT : tracés cliquables qui s'illuminent au clic (et s'atténuent au clic ailleurs)
       var lignesDessinees = [];
       function dessinerLigne(l) {
+        var couleur = l.niveau === 'BT' ? '#0e7490' : '#a16207';   // BT = bleu-vert, HTA = brun
         var layer = L.polyline(l.coords.map(c => [c[1], c[0]]), {
-          color: '#a16207', weight: 4, opacity: 0.55, dashArray: l.type === 'souterraine' ? '2,6' : null,
-          className: 'ligne-reseau ligne-' + l.type
+          color: couleur, weight: 4, opacity: 0.55, dashArray: /souterraine/.test(l.type) ? '2,6' : null,
+          className: 'ligne-reseau ligne-' + l.niveau
         }).addTo(map);
-        layer.bindPopup('<b>Ligne HTA ' + l.type + '</b><br>' + (l.commune || '') + ' · à ' + fmtDist(l.distance) + ' du site<br><span class="small">Cliquez sur le tracé pour l’éclairer.</span>');
+        layer.bindPopup('<b>Ligne ' + l.type + '</b><br>' + (l.commune || '') + ' · à ' + fmtDist(l.distance) + ' du site');
         layer.on('click', function () {
           var actif = layer.options.illumine;
           lignesDessinees.forEach(function (x) {
-            x.setStyle({ weight: 4, opacity: 0.55, color: '#a16207' });
+            x.setStyle({ weight: 4, opacity: 0.55, color: x.options.couleurBase });
             x.options.illumine = false;
           });
           if (!actif) {
-            layer.setStyle({ weight: 9, opacity: 1, color: '#b45309' });
+            layer.setStyle({ weight: 9, opacity: 1, color: couleur });
             layer.options.illumine = true;
           }
         });
+        layer.options.couleurBase = couleur;
         lignesDessinees.push(layer);
         return layer;
       }
-      lignesHTA.slice(0, 12).forEach(dessinerLigne);
+      lignesHTA.slice(0, 12).forEach(dessinerLigne);  // HTA en haut, BT en bas : 12 HTA max si HTA, sinon 12 BT
       const bounds = L.latLngBounds([[geo.lat, geo.lon]]);
       postesBT.slice(0, 10).forEach(p => bounds.extend([p.lat, p.lon]));
       sources.slice(0, Math.min(8, nbSources)).forEach(p => bounds.extend([p.lat, p.lon]));
