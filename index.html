@@ -45,15 +45,17 @@
               <option value="mixte">Mixte (injection + soutirage)</option>
               <option value="production">Production EnR (injection seule)</option>
               <option value="enr-bess">Production EnR + stockage (BESS)</option>
+              <option value="bess">Stockage seul (BESS pur — hors S3REnR)</option>
               <option value="consommation">Consommation (soutirage seul)</option>
             </select>
           </div>
-          <div class="field">
-            <label for="mode-bess">Comportement du stockage (EnR+BESS)</label>
+          <div class="field" id="field-mode-bess">
+            <label for="mode-bess">Comportement du stockage (EnR+BESS uniquement)</label>
             <select id="mode-bess">
               <option value="injection">Injection possible (relève du S3REnR)</option>
               <option value="soutirage">Injection nulle / limitée — recharge réseau (hors S3REnR)</option>
             </select>
+            <p class="hint" id="bess-note">Un BESS pur (stockage seul) relève d’office du cadre dérogatoire hors S3REnR (DTR Enedis-NMO-RES_032E) : ce réglage ne s’applique qu’à un site EnR+BESS.</p>
           </div>
         </div>
         <div class="examples">
@@ -62,7 +64,7 @@
           <button type="button" class="btn-example" data-adresse="12 place Bellecour, 69002 Lyon" data-inj="0" data-sout="200" data-type="consommation">Commerce 200 kVA</button>
           <button type="button" class="btn-example" data-adresse="Route de Genas, 69100 Villeurbanne" data-inj="3000" data-sout="3000" data-type="enr-bess" data-bess="soutirage">Centrale solaire 3 MW + BESS (hors S3REnR)</button>
           <button type="button" class="btn-example" data-adresse="1 avenue Tony Garnier, 69007 Lyon" data-inj="0" data-sout="20000" data-type="consommation">Data center 20 MW</button>
-          <button type="button" class="btn-example" data-adresse="Zone industrielle de Vénissieux, 69200 Vénissieux" data-inj="60000" data-sout="0" data-type="production">Projet 60 MW (HTB)</button>
+          <button type="button" class="btn-example" data-adresse="Zone industrielle de Vénissieux, 69200 Vénissieux" data-inj="8000" data-sout="8000" data-type="bess">BESS pur 8 MW (hors S3REnR)</button>
         </div>
         <p id="form-error" class="form-error hidden" role="alert"></p>
         <div class="form-actions">

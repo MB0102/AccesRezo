@@ -243,6 +243,11 @@ async function chercherCapacitesPostesSource(geo) {
 // Le paramètre `modeBess` ne compte que pour le type 'enr-bess' : 'soutirage' = hors S3REnR,
 // 'injection' = relève du S3REnR (comportement producteur classique).
 function capaDispoPourProjet(poste, typeProjet, modeBess) {
+  // BESS pur (stockage seul) : cadre dérogatoire HORS S3REnR (DTR Enedis-NMO-RES_032E)
+  if (typeProjet === 'bess') {
+    return { capa: poste.horsReserve, dansReserve: false,
+      motif: 'hors S3REnR (BESS pur, cadre dérogatoire DTR Enedis-NMO-RES_032E) — capacité restante GRD' };
+  }
   const estProducteurAvecInjection =
     typeProjet === 'production' ||
     typeProjet === 'mixte' ||
@@ -332,7 +337,7 @@ function evaluerVerdict(niveau, puissanceKVA, postesBT, postesSource, lignesHTA,
   const plusProche = (ctxCapa && ctxCapa.plusProcheAvecCapa) || null;
   const typeProjet = (ctxCapa && ctxCapa.typeProjet) || 'production';
   const modeBess = (ctxCapa && ctxCapa.modeBess) || 'injection';
-  const horsS3renr = typeProjet === 'consommation' || (typeProjet === 'enr-bess' && modeBess === 'soutirage');
+  const horsS3renr = typeProjet === 'consommation' || typeProjet === 'bess' || (typeProjet === 'enr-bess' && modeBess === 'soutirage');
   let dispo, confiance, detail, couleur;
   if (niveau.niveau === 'BT') {
     if (posteBT && posteBT.distance <= 1000) {
@@ -395,6 +400,7 @@ function fmtDist(m) { return m >= 1000 ? (m / 1000).toFixed(1) + ' km' : m + ' m
 function afficherResultat(ctx) {
   const { geo, gestionnaire, puissanceTotale, niveau, rayonM, postesBT, postesSource, postesCapa, plusProcheAvecCapa, typeProjet, modeBess, lignesHTA, fileAttente, verdict, osmFallback } = ctx;
   const libelleType = typeProjet === 'production' ? 'producteur EnR'
+    : typeProjet === 'bess' ? 'BESS pur (stockage seul, hors S3REnR)'
     : typeProjet === 'enr-bess' ? (modeBess === 'soutirage' ? 'EnR + BESS en soutirage (hors S3REnR)' : 'EnR + BESS avec injection (S3REnR)')
     : typeProjet === 'consommation' ? 'consommation' : 'mixte';
   const panel = document.getElementById('result-panel');
@@ -472,7 +478,7 @@ function afficherResultat(ctx) {
     const nbAvecCapa = postesCapa.filter(p => { const d = capaDispoPourProjet(p, typeProjet, modeBess); return d.capa != null && d.capa >= pMW; }).length;
     const capaPriseEnCompte = (typeProjet === 'production' || typeProjet === 'mixte' || (typeProjet === 'enr-bess' && modeBess !== 'soutirage'))
       ? 'réserve S3REnR (reste à affecter, INFO_NA)'
-      : 'hors réserve S3REnR (GRD1_CDR' + (typeProjet === 'enr-bess' ? ', DTR Enedis-NMO-RES_032E : EnR+BESS en soutirage' : '') + ')';
+      : 'hors réserve S3REnR (GRD1_CDR' + (typeProjet === 'bess' ? ', BESS pur — cadre dérogatoire DTR Enedis-NMO-RES_032E' : typeProjet === 'enr-bess' ? ', EnR+BESS en soutirage, DTR Enedis-NMO-RES_032E' : '') + ')';
     html += '<p class="small">Données CapaRéseau' + (postesCapa[0].updated ? ' au ' + postesCapa[0].updated : '') + ' — ' + postesCapa.length + ' postes source dans la région. Pour un site ' + libelleType + ', la capacité prise en compte est celle de la <strong>' + capaPriseEnCompte + '</strong>.</p>';
     html += '<div class="kpi-row">' +
       '<div class="kpi"><div class="val">' + nbAvecCapa + '</div><div class="lbl">postes source avec capa ≥ ' + pMW.toFixed(2) + ' MW</div></div>' +
@@ -544,6 +550,15 @@ function sauvegarderHistorique(h) {
 document.addEventListener('DOMContentLoaded', () => {
   const form = document.getElementById('project-form');
 
+  const selType = document.getElementById('type-projet');
+  const fieldBess = document.getElementById('field-mode-bess');
+  function majChampBess() {
+    // Le réglage "comportement du stockage" n'a de sens QUE pour EnR+BESS.
+    // Pour un BESS pur il est hors S3REnR d'office : on masque le champ pour éviter toute ambiguïté.
+    fieldBess.style.display = (selType.value === 'enr-bess') ? '' : 'none';
+  }
+  selType.addEventListener('change', majChampBess);
+  majChampBess();
   document.querySelectorAll('.btn-example').forEach(b => {
     b.addEventListener('click', () => {
       if (b.dataset.adresse) document.getElementById('adresse').value = b.dataset.adresse;
@@ -588,9 +603,8 @@ document.addEventListener('DOMContentLoaded', () => {
       // Puissance vue du réseau : pour EnR+BESS en soutirage (injection nette nulle),
       // le raccordement se traite comme un SOUTIRAGE (hors S3REnR) -> on retient le soutirage.
       const puissanceTotale = typeProjet === 'consommation' ? pSout
-        : (typeProjet === 'enr-bess' && modeBess === 'soutirage') ? Math.max(pSout, pInj)
         : typeProjet === 'production' ? pInj
-        : Math.max(pInj, pSout);
+        : Math.max(pInj, pSout);  // mixte, enr-bess, bess : max(injection, soutirage)
 
       rc.innerHTML = '<p class="loading">Recherche des postes source du département ' + dept + '...</p>';
       const postesSourceBruts = await chercherPostesSource(dept);
