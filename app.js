@@ -4,18 +4,17 @@
 // CapaRéseau (RTE/Enedis), OpenStreetMap (fallback)
 // ============================================================
 
-const API = {
+var API = {
   geocode: (a) => 'https://data.geopf.fr/geocodage/search?q=' + encodeURIComponent(a) + '&limit=1',
   agenceORE: (ds, params) => 'https://opendata.agenceore.fr/api/explore/v2.1/catalog/datasets/' + ds + '/records?' + params,
   enedis: (ds, params) => 'https://opendata.enedis.fr/api/explore/v2.1/catalog/datasets/' + ds + '/records?' + params,
   overpass: 'https://overpass-api.de/api/interpreter',
   capareseau: 'https://www.capareseau.fr/',
   capareseauRegions: 'https://capareseau.fr/medias/24B998AA-7308-DBD0-9918-5F882F2F83BB',   // liste des régions (JSON)
-  capareseauPostes: (regionCode) => capareseauRegionPage(regionCode).then(k => 'https://capareseau.fr/medias/' + k) // JSON postes+capacités de la région
 };
 
 // Codes région INSEE (2 chiffres du code commune) -> code page Caparéseau
-const REGION_CAPARESEAU = {
+var REGION_CAPARESEAU = {
   '01':'28','02':'32','03':'84','04':'93','05':'76','06':'11','07':'84','08':'44','09':'76','10':'44',
   '11':'11','12':'76','13':'93','14':'28','15':'84','16':'75','17':'75','18':'24','19':'75','21':'27',
   '22':'53','23':'75','24':'24','25':'27','26':'84','27':'28','28':'24','29':'53','30':'76','31':'76',
@@ -28,18 +27,23 @@ const REGION_CAPARESEAU = {
   '92':'11','93':'93','94':'11','95':'11','2A':'94','2B':'94'
 };
 
-let _capaRegionKeys = {};
-async function capareseauRegionPage(regionCode) {
-  if (_capaRegionKeys[regionCode]) return _capaRegionKeys[regionCode];
-  const res = await fetch('https://capareseau.fr/region/' + regionCode);
-  const html = await res.text();
-  const m = html.match(/window\.posts_key\s*=\s*'([^']+)'/);
-  if (!m || !m[1]) throw new Error('Caparéseau: clé de la région ' + regionCode + ' introuvable');
-  _capaRegionKeys[regionCode] = m[1];
-  return m[1];
+// Données CapaRéseau embarquées (snapshot) : un JSON par région, copié depuis
+// capareseau.fr/medias/<uuid> (capareseau.fr n'ouvre pas CORS). À rafraîchir périodiquement.
+var CAPA_POSTS_FILE = {
+  '11':'data/capareseau/region-11.json','24':'data/capareseau/region-24.json','27':'data/capareseau/region-27.json',
+  '28':'data/capareseau/region-28.json','32':'data/capareseau/region-32.json','44':'data/capareseau/region-44.json',
+  '52':'data/capareseau/region-52.json','53':'data/capareseau/region-53.json','75':'data/capareseau/region-75.json',
+  '76':'data/capareseau/region-76.json','84':'data/capareseau/region-84.json','93':'data/capareseau/region-93.json',
+  '94':null
+};
+
+async function capareseauRegionFile(regionCode) {
+  const f = CAPA_POSTS_FILE[regionCode];
+  if (!f) throw new Error('CapaRéseau: pas de snapshot pour la région ' + regionCode);
+  return f;
 }
 
-const DS = {
+var DS = {
   grd: 'distributeurs-denergie-par-commune',
   postesSource: 'postes-source',
   postesHTABT: 'poste-electrique',
@@ -48,7 +52,7 @@ const DS = {
   fileAttente: 'repartition-de-la-file-dattente-producteur-par-departement'
 };
 
-const SEUILS = { BT_SIMPLE: 36, BT_MAX: 250, HTA_MAX: 40000, REGLE_100D: 100 };
+var SEUILS = { BT_SIMPLE: 36, BT_MAX: 250, HTA_MAX: 40000, REGLE_100D: 100 };
 
 function rayonPourNiveau(niveau) {
   if (niveau === 'BT') return 1000;
@@ -57,7 +61,7 @@ function rayonPourNiveau(niveau) {
 }
 
 // WGS84 -> Lambert-93 (EPSG:2154)
-const L93 = { n: 0.7256077650532665, C: 11754255.426096, xs: 700000, ys: 12655612.049876, lambda0: 3 * Math.PI / 180, e: 0.08181919106 };
+var L93 = { n: 0.7256077650532665, C: 11754255.426096, xs: 700000, ys: 12655612.049876, lambda0: 3 * Math.PI / 180, e: 0.08181919106 };
 function wgs84toLambert93(lon, lat) {
   const lambda = lon * Math.PI / 180;
   const phi = lat * Math.PI / 180;
@@ -209,8 +213,8 @@ async function chercherCapacitesPostesSource(geo) {
   const regionInsee = (geo.citycode || '').slice(0, 2);
   const regionCapa = REGION_CAPARESEAU[regionInsee];
   if (!regionCapa) throw new Error('Région non cartographiée par CapaRéseau (' + regionInsee + ')');
-  const key = await capareseauRegionPage(regionCapa);
-  const postes = await fetchJSON('https://capareseau.fr/medias/' + key);
+  const file = await capareseauRegionFile(regionCapa);
+  const postes = await fetchJSON(file);
   const out = postes.map(p => {
     if (typeof p.X_l93 !== 'number' || typeof p.Y_l93 !== 'number') return null;
     const v = p.values || {};
@@ -344,7 +348,7 @@ function evaluerVerdict(niveau, puissanceKVA, postesBT, postesSource, lignesHTA,
   return { dispo, confiance, detail, couleur, posteBT, posteSource: ps, capa100d, distPSkm };
 }
 
-let map = null;
+var map = null;
 function initMap(lat, lon) {
   if (map) map.remove();
   map = L.map('map').setView([lat, lon], 14);
@@ -465,7 +469,7 @@ function afficherResultat(ctx) {
 }
 
 // ---------- Historique (localStorage) ----------
-const HIST_KEY = 'accesrezo_historique';
+var HIST_KEY = 'accesrezo_historique';
 function chargerHistorique() {
   const ul = document.getElementById('history-list');
   const box = document.getElementById('history');
