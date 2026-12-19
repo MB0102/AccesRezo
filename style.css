@@ -97,6 +97,7 @@ main {
 /* ---------- Formulaire : champs soulignés, pas encadrés ---------- */
 .field { margin-bottom: 18px; flex: 1 1 180px; }
 .field-row { display: flex; gap: 24px; flex-wrap: wrap; }
+#mode-bess { max-width: 340px; }
 label {
   display: block;
   font-size: 0.85rem;
@@ -315,8 +316,14 @@ input:focus, select:focus {
 .dot-site { background: #2c4a7c; border: 2px solid #fff; box-shadow: 0 0 2px rgba(0,0,0,0.5); }
 .dot-poste { background: #c2410c; }
 .dot-source { background: #9b2c1f; }
+.dot-source-best { background: #1f6b3a; border: 2px solid #1f6b3a; }
 .line-hta { width: 18px; height: 3px; background: #a16207; display: inline-block; }
 .cercle { width: 11px; height: 11px; border: 2px dashed #2c4a7c; border-radius: 50%; display: inline-block; }
+
+/* lignes HTA/BT cliquables : état normal discret, état "éclairé" au clic */
+.ligne-reseau { cursor: pointer; transition: opacity 0.15s ease-out; }
+.ligne-reseau:hover { opacity: 0.9; }
+@media (prefers-reduced-motion: reduce) { .ligne-reseau { transition: none; } }
 
 /* ---------- Footer ---------- */
 footer {

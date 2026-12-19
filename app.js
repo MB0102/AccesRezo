@@ -236,14 +236,25 @@ async function chercherCapacitesPostesSource(geo) {
   return out;
 }
 
-// Capacité réellement disponible selon la nature du site :
-//  - site producteur (EnR) en zone S3REnR  -> réserve S3REnR : INFO_NA (reste à affecter)
-//  - hors réserve (consommation / producteur hors S3REnR) -> GRD1_CDR
-function capaDispoPourProjet(poste, typeProjet) {
-  const estProducteur = typeProjet === 'production' || typeProjet === 'mixte';
-  const dansReserve = estProducteur && poste.s3renr.reservee != null && poste.s3renr.reservee > 0;
+// Capacité réellement disponible selon la nature du site (DTR Enedis-NMO-RES_032E) :
+//  - production EnR (injection) ou mixte avec injection -> réserve S3REnR : INFO_NA (reste à affecter)
+//  - EnR + BESS dont l'injection nette est nulle/limitée (recharge réseau = soutirage) -> HORS S3REnR : GRD1_CDR
+//  - consommation pure -> hors réserve : GRD1_CDR
+// Le paramètre `modeBess` ne compte que pour le type 'enr-bess' : 'soutirage' = hors S3REnR,
+// 'injection' = relève du S3REnR (comportement producteur classique).
+function capaDispoPourProjet(poste, typeProjet, modeBess) {
+  const estProducteurAvecInjection =
+    typeProjet === 'production' ||
+    typeProjet === 'mixte' ||
+    (typeProjet === 'enr-bess' && modeBess !== 'soutirage');
+  const dansReserve = estProducteurAvecInjection && poste.s3renr.reservee != null && poste.s3renr.reservee > 0;
   const capa = dansReserve ? poste.s3renr.resteAffecter : poste.horsReserve;
-  return { capa, dansReserve, motif: dansReserve ? 'réserve S3REnR (reste à affecter)' : 'hors réserve S3REnR (capacité restante GRD)' };
+  const motif = dansReserve
+    ? 'réserve S3REnR (reste à affecter)'
+    : (typeProjet === 'enr-bess' && modeBess === 'soutirage'
+        ? 'hors S3REnR (EnR+BESS en soutirage, DTR Enedis-NMO-RES_032E) — capacité restante GRD'
+        : 'hors réserve S3REnR (capacité restante GRD)');
+  return { capa, dansReserve, motif };
 }
 
 async function chercherLignesHTA(codeCommune, lat, lon, rayonM) {
@@ -320,6 +331,8 @@ function evaluerVerdict(niveau, puissanceKVA, postesBT, postesSource, lignesHTA,
   const postesCapa = (ctxCapa && ctxCapa.postesCapa) || [];
   const plusProche = (ctxCapa && ctxCapa.plusProcheAvecCapa) || null;
   const typeProjet = (ctxCapa && ctxCapa.typeProjet) || 'production';
+  const modeBess = (ctxCapa && ctxCapa.modeBess) || 'injection';
+  const horsS3renr = typeProjet === 'consommation' || (typeProjet === 'enr-bess' && modeBess === 'soutirage');
   let dispo, confiance, detail, couleur;
   if (niveau.niveau === 'BT') {
     if (posteBT && posteBT.distance <= 1000) {
@@ -343,7 +356,7 @@ function evaluerVerdict(niveau, puissanceKVA, postesBT, postesSource, lignesHTA,
     } else if (postesCapa.length) {
       dispo = false; confiance = 'haute'; couleur = '#ef4444';
       detail = 'Aucun poste source HTB/HTA (parmi les ' + postesCapa.length + ' de la région) n’a de capacité ≥ ' + pMW.toFixed(2) + ' MW en ' +
-        (typeProjet === 'consommation' ? 'hors réserve S3REnR' : 'réserve S3REnR') +
+        (horsS3renr ? 'hors réserve S3REnR' : 'réserve S3REnR') +
         '. File d’attente probable : contacter le GRD. Poste le plus proche: ' + (postesCapa[0] ? '« ' + postesCapa[0].nom + ' » à ' + fmtDist(postesCapa[0].distance) : 'n/a') + '.';
     } else if (ps && capa100d != null && pMW <= capa100d) {
       dispo = true; confiance = 'moyenne'; couleur = '#eab308';
@@ -380,7 +393,10 @@ function initMap(lat, lon) {
 function fmtDist(m) { return m >= 1000 ? (m / 1000).toFixed(1) + ' km' : m + ' m'; }
 
 function afficherResultat(ctx) {
-  const { geo, gestionnaire, puissanceTotale, niveau, rayonM, postesBT, postesSource, postesCapa, plusProcheAvecCapa, typeProjet, lignesHTA, fileAttente, verdict, osmFallback } = ctx;
+  const { geo, gestionnaire, puissanceTotale, niveau, rayonM, postesBT, postesSource, postesCapa, plusProcheAvecCapa, typeProjet, modeBess, lignesHTA, fileAttente, verdict, osmFallback } = ctx;
+  const libelleType = typeProjet === 'production' ? 'producteur EnR'
+    : typeProjet === 'enr-bess' ? (modeBess === 'soutirage' ? 'EnR + BESS en soutirage (hors S3REnR)' : 'EnR + BESS avec injection (S3REnR)')
+    : typeProjet === 'consommation' ? 'consommation' : 'mixte';
   const panel = document.getElementById('result-panel');
   panel.classList.remove('hidden');
   const ps = verdict.posteSource;
@@ -409,13 +425,13 @@ function afficherResultat(ctx) {
     if (postesCapa.length) {
       const pMW = puissanceTotale / 1000;
       const lignes = postesCapa.slice(0, 8).map(p => {
-        const d = capaDispoPourProjet(p, typeProjet);
+        const d = capaDispoPourProjet(p, typeProjet, modeBess);
         const star = (plusProcheAvecCapa && plusProcheAvecCapa.poste.code === p.code) ? ' ★' : '';
         const capaTxt = d.capa != null ? d.capa + ' MW' : '—';
         const suff = d.capa != null && d.capa >= pMW ? ' (≥ projet)' : (d.capa != null ? ' (< projet)' : '');
         return '<tr' + (star ? ' class="row-best"' : '') + '><td>' + p.nom + star + '</td><td>' + p.htbType + '</td><td>' + (p.grd || '—') + '</td><td>' + p.commune + '</td><td>' + fmtDist(p.distance) + '</td><td>' + capaTxt + suff + '</td><td class="small">' + d.motif + '</td></tr>';
       }).join('');
-      html += '<p><strong>Postes source HTB/HTA</strong> triés par distance, avec capacité disponible selon la nature du site (' + (typeProjet === 'production' ? 'producteur' : typeProjet === 'consommation' ? 'consommation' : 'mixte') + ') — données CapaRéseau' + (postesCapa[0] && postesCapa[0].updated ? ' au ' + postesCapa[0].updated : '') + ':</p>' +
+      html += '<p><strong>Postes source HTB/HTA</strong> triés par distance, avec capacité disponible selon la nature du site (' + libelleType + ') — données CapaRéseau' + (postesCapa[0] && postesCapa[0].updated ? ' au ' + postesCapa[0].updated : '') + ':</p>' +
         '<table class="postes-table"><thead><tr><th>Poste</th><th>Niv.</th><th>GRD</th><th>Commune</th><th>Distance</th><th>Capa. dispo</th><th>Source capa.</th></tr></thead>' + lignes + '</table>';
       if (plusProcheAvecCapa) {
         html += '<p class="best-line">★ Poste le plus proche avec de la capacité disponible: <strong>' + plusProcheAvecCapa.poste.nom + '</strong> à <strong>' + fmtDist(plusProcheAvecCapa.poste.distance) + '</strong> — <strong>' + plusProcheAvecCapa.capa + ' MW</strong> disponibles en ' + plusProcheAvecCapa.motif + ' (projet: ' + pMW.toFixed(2) + ' MW).</p>';
@@ -453,8 +469,11 @@ function afficherResultat(ctx) {
   html += '<div class="result-card"><h3>Capacité d’accueil (CapaRéseau RTE/GRD)</h3>';
   if (estHTA && postesCapa.length) {
     const pMW = puissanceTotale / 1000;
-    const nbAvecCapa = postesCapa.filter(p => { const d = capaDispoPourProjet(p, typeProjet); return d.capa != null && d.capa >= pMW; }).length;
-    html += '<p class="small">Données CapaRéseau' + (postesCapa[0].updated ? ' au ' + postesCapa[0].updated : '') + ' — ' + postesCapa.length + ' postes source dans la région. Pour un site ' + (typeProjet === 'production' ? 'producteur' : typeProjet === 'consommation' ? 'en consommation' : 'mixte') + ', la capacité prise en compte est celle de la <strong>' + ((typeProjet === 'production' || typeProjet === 'mixte') ? 'réserve S3REnR (reste à affecter)' : 'capacité hors réserve S3REnR') + '</strong>.</p>';
+    const nbAvecCapa = postesCapa.filter(p => { const d = capaDispoPourProjet(p, typeProjet, modeBess); return d.capa != null && d.capa >= pMW; }).length;
+    const capaPriseEnCompte = (typeProjet === 'production' || typeProjet === 'mixte' || (typeProjet === 'enr-bess' && modeBess !== 'soutirage'))
+      ? 'réserve S3REnR (reste à affecter, INFO_NA)'
+      : 'hors réserve S3REnR (GRD1_CDR' + (typeProjet === 'enr-bess' ? ', DTR Enedis-NMO-RES_032E : EnR+BESS en soutirage' : '') + ')';
+    html += '<p class="small">Données CapaRéseau' + (postesCapa[0].updated ? ' au ' + postesCapa[0].updated : '') + ' — ' + postesCapa.length + ' postes source dans la région. Pour un site ' + libelleType + ', la capacité prise en compte est celle de la <strong>' + capaPriseEnCompte + '</strong>.</p>';
     html += '<div class="kpi-row">' +
       '<div class="kpi"><div class="val">' + nbAvecCapa + '</div><div class="lbl">postes source avec capa ≥ ' + pMW.toFixed(2) + ' MW</div></div>' +
       (plusProcheAvecCapa ? '<div class="kpi"><div class="val">' + fmtDist(plusProcheAvecCapa.poste.distance) + '</div><div class="lbl">plus proche avec capacité (' + plusProcheAvecCapa.poste.nom + ', ' + plusProcheAvecCapa.capa + ' MW)</div></div>' : '') +
@@ -531,6 +550,7 @@ document.addEventListener('DOMContentLoaded', () => {
       document.getElementById('puissance-injection').value = b.dataset.inj;
       document.getElementById('puissance-soutirage').value = b.dataset.sout;
       document.getElementById('type-projet').value = b.dataset.type;
+      if (b.dataset.bess) document.getElementById('mode-bess').value = b.dataset.bess;
       document.getElementById('adresse').focus();
     });
   });
@@ -564,7 +584,13 @@ document.addEventListener('DOMContentLoaded', () => {
       const gestionnaire = await detecterGestionnaire(geo.citycode);
 
       const typeProjet = document.getElementById('type-projet').value;
-      const puissanceTotale = typeProjet === 'consommation' ? pSout : typeProjet === 'production' ? pInj : Math.max(pInj, pSout);
+      const modeBess = document.getElementById('mode-bess') ? document.getElementById('mode-bess').value : 'injection';
+      // Puissance vue du réseau : pour EnR+BESS en soutirage (injection nette nulle),
+      // le raccordement se traite comme un SOUTIRAGE (hors S3REnR) -> on retient le soutirage.
+      const puissanceTotale = typeProjet === 'consommation' ? pSout
+        : (typeProjet === 'enr-bess' && modeBess === 'soutirage') ? Math.max(pSout, pInj)
+        : typeProjet === 'production' ? pInj
+        : Math.max(pInj, pSout);
 
       rc.innerHTML = '<p class="loading">Recherche des postes source du département ' + dept + '...</p>';
       const postesSourceBruts = await chercherPostesSource(dept);
@@ -608,15 +634,15 @@ document.addEventListener('DOMContentLoaded', () => {
       if (niveau.niveau !== 'BT' && postesCapa.length) {
         const pMW = puissanceTotale / 1000;
         for (const p of postesCapa) {
-          const d = capaDispoPourProjet(p, typeProjet);
+          const d = capaDispoPourProjet(p, typeProjet, modeBess);
           if (d.capa != null && d.capa >= pMW) { plusProcheAvecCapa = { poste: p, ...d }; break; }
         }
       }
 
       const verdict = evaluerVerdict(niveau, puissanceTotale, postesBT, postesSourceBruts, lignesHTA, fileAttente, rayonM,
-        { postesCapa, plusProcheAvecCapa, typeProjet });
+        { postesCapa, plusProcheAvecCapa, typeProjet, modeBess });
 
-      afficherResultat({ geo, gestionnaire, puissanceTotale, niveau, rayonM, postesBT, postesSource: postesSourceBruts, postesCapa, plusProcheAvecCapa, typeProjet, lignesHTA, fileAttente, verdict, osmFallback });
+      afficherResultat({ geo, gestionnaire, puissanceTotale, niveau, rayonM, postesBT, postesSource: postesSourceBruts, postesCapa, plusProcheAvecCapa, typeProjet, modeBess, lignesHTA, fileAttente, verdict, osmFallback });
 
       sauvegarderHistorique({
         date: new Date().toLocaleString('fr-FR', { day: '2-digit', month: '2-digit', hour: '2-digit', minute: '2-digit' }),
@@ -635,7 +661,7 @@ document.addEventListener('DOMContentLoaded', () => {
       const sources = (niveau.niveau !== 'BT' && postesCapa.length) ? postesCapa : postesSourceBruts;
       sources.slice(0, Math.min(8, nbSources)).forEach(p => {
         const avecCapa = plusProcheAvecCapa && plusProcheAvecCapa.poste.code === p.code;
-        const d = (niveau.niveau !== 'BT' && postesCapa.length) ? capaDispoPourProjet(p, typeProjet) : null;
+        const d = (niveau.niveau !== 'BT' && postesCapa.length) ? capaDispoPourProjet(p, typeProjet, modeBess) : null;
         L.circleMarker([p.lat, p.lon], {
           radius: avecCapa ? 13 : 10,
           color: avecCapa ? '#1f6b3a' : 'white',
@@ -648,10 +674,29 @@ document.addEventListener('DOMContentLoaded', () => {
           (d && d.capa != null ? '<br>Capacité dispo: <b>' + d.capa + ' MW</b> (' + d.motif + ')' : '')
         );
       });
-      lignesHTA.slice(0, 3).forEach(l => {
-        L.polyline(l.coords.map(c => [c[1], c[0]]), { color: '#eab308', weight: 4, opacity: 0.8 })
-          .addTo(map).bindPopup('Ligne HTA ' + l.type + ' à ' + fmtDist(l.distance));
-      });
+      // Lignes HTA/BT : tracés cliquables qui s'illuminent au clic (et s'atténuent au clic ailleurs)
+      var lignesDessinees = [];
+      function dessinerLigne(l) {
+        var layer = L.polyline(l.coords.map(c => [c[1], c[0]]), {
+          color: '#a16207', weight: 4, opacity: 0.55, dashArray: l.type === 'souterraine' ? '2,6' : null,
+          className: 'ligne-reseau ligne-' + l.type
+        }).addTo(map);
+        layer.bindPopup('<b>Ligne HTA ' + l.type + '</b><br>' + (l.commune || '') + ' · à ' + fmtDist(l.distance) + ' du site<br><span class="small">Cliquez sur le tracé pour l’éclairer.</span>');
+        layer.on('click', function () {
+          var actif = layer.options.illumine;
+          lignesDessinees.forEach(function (x) {
+            x.setStyle({ weight: 4, opacity: 0.55, color: '#a16207' });
+            x.options.illumine = false;
+          });
+          if (!actif) {
+            layer.setStyle({ weight: 9, opacity: 1, color: '#b45309' });
+            layer.options.illumine = true;
+          }
+        });
+        lignesDessinees.push(layer);
+        return layer;
+      }
+      lignesHTA.slice(0, 12).forEach(dessinerLigne);
       const bounds = L.latLngBounds([[geo.lat, geo.lon]]);
       postesBT.slice(0, 10).forEach(p => bounds.extend([p.lat, p.lon]));
       sources.slice(0, Math.min(8, nbSources)).forEach(p => bounds.extend([p.lat, p.lon]));
