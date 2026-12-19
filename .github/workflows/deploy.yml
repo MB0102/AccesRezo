@@ -18,7 +18,7 @@ jobs:
       - name: Préparer le site statique
         run: |
           mkdir -p _site
-          cp -r index.html app.js style.css assets README.md _site/
+          cp -r index.html app.js style.css assets data README.md _site/
 
       - name: Publier sur la branche gh-pages
         uses: peaceiris/actions-gh-pages@v4
