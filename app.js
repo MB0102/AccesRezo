@@ -310,12 +310,16 @@ async function chercherReseauOSM(lat, lon, rayonM) {
   }
 }
 
-function evaluerVerdict(niveau, puissanceKVA, postesBT, postesSource, lignesHTA, fileAttente, rayonM) {
+function evaluerVerdict(niveau, puissanceKVA, postesBT, postesSource, lignesHTA, fileAttente, rayonM, ctxCapa) {
   const pMW = puissanceKVA / 1000;
   const posteBT = postesBT[0] || null;
   const ps = postesSource[0] || null;
   const distPSkm = ps ? ps.distance / 1000 : null;
   const capa100d = distPSkm && distPSkm > 0 ? Math.min(40, SEUILS.REGLE_100D / distPSkm) : null;
+  // Données CapaRéseau (postes source avec capacités réelles), passées si dispo
+  const postesCapa = (ctxCapa && ctxCapa.postesCapa) || [];
+  const plusProche = (ctxCapa && ctxCapa.plusProcheAvecCapa) || null;
+  const typeProjet = (ctxCapa && ctxCapa.typeProjet) || 'production';
   let dispo, confiance, detail, couleur;
   if (niveau.niveau === 'BT') {
     if (posteBT && posteBT.distance <= 1000) {
@@ -330,7 +334,18 @@ function evaluerVerdict(niveau, puissanceKVA, postesBT, postesSource, lignesHTA,
     }
   } else if (niveau.niveau === 'HTA') {
     const ligne = lignesHTA[0] || null;
-    if (ps && capa100d != null && pMW <= capa100d) {
+    if (postesCapa.length && plusProche) {
+      dispo = true; confiance = 'haute'; couleur = '#22c55e';
+      detail = 'Poste source « ' + plusProche.poste.nom + ' » à ' + fmtDist(plusProche.poste.distance) +
+        ' avec ' + plusProche.capa + ' MW disponibles en ' + plusProche.motif + ' ≥ projet (' + pMW.toFixed(2) + ' MW). ' +
+        (ligne ? 'Ligne HTA à ' + ligne.distance + ' m. ' : '') +
+        'Règle 100/d: ' + (capa100d != null ? capa100d.toFixed(1) + ' MW' : 'n/a') + ' à cette distance.';
+    } else if (postesCapa.length) {
+      dispo = false; confiance = 'haute'; couleur = '#ef4444';
+      detail = 'Aucun poste source HTB/HTA (parmi les ' + postesCapa.length + ' de la région) n’a de capacité ≥ ' + pMW.toFixed(2) + ' MW en ' +
+        (typeProjet === 'consommation' ? 'hors réserve S3REnR' : 'réserve S3REnR') +
+        '. File d’attente probable : contacter le GRD. Poste le plus proche: ' + (postesCapa[0] ? '« ' + postesCapa[0].nom + ' » à ' + fmtDist(postesCapa[0].distance) : 'n/a') + '.';
+    } else if (ps && capa100d != null && pMW <= capa100d) {
       dispo = true; confiance = 'moyenne'; couleur = '#eab308';
       detail = 'Poste source « ' + ps.nom + ' » (' + ps.grd + ') à ' + ps.distance + ' m. Règle 100/d: capacité théorique ' + capa100d.toFixed(1) + ' MW ≥ projet (' + pMW.toFixed(2) + ' MW). ' +
         (ligne ? 'Ligne HTA à ' + ligne.distance + ' m. ' : '') + 'Capacité réelle à confirmer sur CapaRéseau.';
@@ -339,11 +354,16 @@ function evaluerVerdict(niveau, puissanceKVA, postesBT, postesSource, lignesHTA,
       detail = 'Poste source « ' + ps.nom + ' » à ' + ps.distance + ' m: règle 100/d donne ' + (capa100d != null ? capa100d.toFixed(1) : '?') + ' MW < projet (' + pMW.toFixed(2) + ' MW). Raccordement HTB (RTE) probablement nécessaire.';
     } else {
       dispo = null; confiance = 'faible'; couleur = '#f97316';
-      detail = 'Aucun poste source trouvé dans le département (données Agence ORE). Vérifier manuellement sur CapaRéseau.';
+      detail = 'Aucun poste source trouvé (Agence ORE + CapaRéseau indisponible). Vérifier manuellement sur capareseau.fr.';
     }
   } else {
-    dispo = null; confiance = 'faible'; couleur = '#ef4444';
-    detail = 'Projet HTB (>40 MW ou hors règle 100/d): étude exploratoire à mener directement avec RTE. Poste source le plus proche: ' + (ps ? '« ' + ps.nom + ' » à ' + ps.distance + ' m' : 'non identifié') + '.';
+    if (postesCapa.length && plusProche) {
+      dispo = true; confiance = 'haute'; couleur = '#22c55e';
+      detail = 'Projet HTB. Poste source « ' + plusProche.poste.nom + ' » à ' + fmtDist(plusProche.poste.distance) + ' avec ' + plusProche.capa + ' MW en ' + plusProche.motif + '. Étude à mener avec RTE.';
+    } else {
+      dispo = null; confiance = 'faible'; couleur = '#ef4444';
+      detail = 'Projet HTB (>40 MW ou hors règle 100/d): étude exploratoire à mener directement avec RTE. Poste source le plus proche: ' + (ps ? '« ' + ps.nom + ' » à ' + ps.distance + ' m' : (postesCapa[0] ? '« ' + postesCapa[0].nom + ' » à ' + fmtDist(postesCapa[0].distance) : 'non identifié')) + '.';
+    }
   }
   return { dispo, confiance, detail, couleur, posteBT, posteSource: ps, capa100d, distPSkm };
 }
@@ -583,8 +603,6 @@ document.addEventListener('DOMContentLoaded', () => {
         fileAttente = await chercherFileAttente(dept);
       }
 
-      const verdict = evaluerVerdict(niveau, puissanceTotale, postesBT, postesSourceBruts, lignesHTA, fileAttente, rayonM);
-
       // Pour HTA/HTB : calcul du plus proche poste source AVEC capacité disponible (CapaRéseau)
       let plusProcheAvecCapa = null;
       if (niveau.niveau !== 'BT' && postesCapa.length) {
@@ -594,6 +612,9 @@ document.addEventListener('DOMContentLoaded', () => {
           if (d.capa != null && d.capa >= pMW) { plusProcheAvecCapa = { poste: p, ...d }; break; }
         }
       }
+
+      const verdict = evaluerVerdict(niveau, puissanceTotale, postesBT, postesSourceBruts, lignesHTA, fileAttente, rayonM,
+        { postesCapa, plusProcheAvecCapa, typeProjet });
 
       afficherResultat({ geo, gestionnaire, puissanceTotale, niveau, rayonM, postesBT, postesSource: postesSourceBruts, postesCapa, plusProcheAvecCapa, typeProjet, lignesHTA, fileAttente, verdict, osmFallback });
 
