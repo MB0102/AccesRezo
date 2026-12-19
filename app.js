@@ -304,19 +304,19 @@ function afficherResultat(ctx) {
   if (osmFallback) html += '<p class="small">Zone non Enedis: recherche via OpenStreetMap.</p>';
   if (postesBT.length > 0) {
     html += '<p><strong>Postes HTA/BT</strong> à moins de 2 km:</p>' +
-      '<table class="postes-table"><tr><th>Commune</th><th>Distance</th></tr>' +
+      '<table class="postes-table"><thead><tr><th>Commune</th><th>Distance</th></tr></thead>' +
       postesBT.slice(0, 5).map(p => '<tr><td>' + p.commune + '</td><td>' + fmtDist(p.distance) + '</td></tr>').join('') + '</table>';
   } else {
     html += '<p class="small">Aucun poste HTA/BT trouvé à moins de 2 km.</p>';
   }
   if (lignesHTA.length > 0) {
     html += '<p style="margin-top:8px"><strong>Lignes HTA</strong> à moins de ' + fmtDist(rayonM) + ':</p>' +
-      '<table class="postes-table"><tr><th>Type</th><th>Commune</th><th>Distance</th></tr>' +
+      '<table class="postes-table"><thead><tr><th>Type</th><th>Commune</th><th>Distance</th></tr></thead>' +
       lignesHTA.slice(0, 5).map(l => '<tr><td>' + l.type + '</td><td>' + l.commune + '</td><td>' + fmtDist(l.distance) + '</td></tr>').join('') + '</table>';
   }
   if (postesSource.length > 0) {
     html += '<p style="margin-top:8px"><strong>Postes source HTB/HTA</strong> les plus proches (Agence ORE):</p>' +
-      '<table class="postes-table"><tr><th>Nom</th><th>GRD</th><th>Commune</th><th>Distance</th></tr>' +
+      '<table class="postes-table"><thead><tr><th>Nom</th><th>GRD</th><th>Commune</th><th>Distance</th></tr></thead>' +
       postesSource.slice(0, 3).map(p => '<tr><td>' + p.nom + '</td><td>' + p.grd + '</td><td>' + p.commune + '</td><td>' + fmtDist(p.distance) + '</td></tr>').join('') + '</table>';
   }
   html += '</div>';
